@@ -38,7 +38,7 @@ pub(crate) fn ok(v: Value) -> R {
     Ok(Response::json(200, &v))
 }
 
-fn busy() -> ApiErr {
+pub(crate) fn busy() -> ApiErr {
     ApiErr::new(503, "server busy, try again")
 }
 
@@ -78,10 +78,15 @@ fn has_git_ancestor(p: &Path) -> bool {
     p.ancestors().any(|a| a.join(".git").exists())
 }
 
-pub(crate) fn git_run(st: &State, root: &Root, args: &[&str], cap: usize) -> Result<gitx::GitOut, ApiErr> {
+/// Run a git call under a job slot with the repository trust setting; maps failures to API errors.
+pub(crate) fn git_slot(st: &State, root: &Root, f: impl FnOnce(Option<&Path>) -> Result<gitx::GitOut, String>) -> Result<gitx::GitOut, ApiErr> {
     let _slot = Slot::acquire(&st.git_jobs, 6).ok_or_else(busy)?;
     let trust = if st.trust_git { Some(root.path.as_path()) } else { None };
-    gitx::run(&root.path, trust, args, Duration::from_secs(15), cap).map_err(|e| if e.contains("timed out") { ApiErr::new(504, e) } else { ApiErr::new(500, "git is not available") })
+    f(trust).map_err(|e| if e.contains("timed out") { ApiErr::new(504, e) } else { ApiErr::new(500, "git is not available") })
+}
+
+pub(crate) fn git_run(st: &State, root: &Root, args: &[&str], cap: usize) -> Result<gitx::GitOut, ApiErr> {
+    git_slot(st, root, |trust| gitx::run(&root.path, trust, args, Duration::from_secs(15), cap))
 }
 
 /// (toplevel, prefix of the root inside it, with trailing '/' unless empty); cached per root.

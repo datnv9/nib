@@ -1,5 +1,6 @@
 //! Quick switcher (tab-strip list button and Ctrl+P): searchable list of the open tabs, plus project files
 //! (when a folder is open and the filter is not empty). Enter / click jumps.
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -31,11 +32,16 @@ pub(crate) enum QItem { Tab(usize), File(PathBuf) }
 /// Lower is better; None = no match. Name beats path; substring beats subsequence.
 pub(crate) fn score(q: &str, name: &str, rel: &str) -> Option<u32> {
     if q.is_empty() { return Some(0); }
-    let (n, r) = (name.to_lowercase(), rel.to_lowercase());
+    score_lc(q, &name.to_lowercase(), &rel.to_lowercase())
+}
+
+/// `score` for an already lower-case query, name and relative path.
+fn score_lc(q: &str, n: &str, r: &str) -> Option<u32> {
+    if q.is_empty() { return Some(0); }
     if n.starts_with(q) { return Some(0); }
     if n.contains(q) { return Some(1); }
     if r.contains(q) { return Some(2); }
-    if subseq(q, &n) { return Some(3); }
+    if subseq(q, n) { return Some(3); }
     None
 }
 
@@ -84,14 +90,20 @@ impl Nib {
         let mut out: Vec<QItem> = tabs.into_iter().map(|x| QItem::Tab(x.1)).collect();
         if !q.is_empty() {
             if let Some(files) = qs.files.as_ref() {
-                let mut hits: Vec<(u32, usize, &PathBuf)> = files.iter()
-                    .filter(|(p, _)| !self.tabs.iter().any(|t| &t.path == p))
-                    .filter_map(|(p, rel)| {
+                let open: HashSet<&Path> = self.tabs.iter().map(|t| t.path.as_path()).collect();
+                // (score, rel len, walk index): the index keeps ties in walk order, as a stable sort would.
+                let mut hits: Vec<(u32, usize, usize, &PathBuf)> = files.iter().enumerate()
+                    .filter(|(_, (p, _))| !open.contains(p.as_path()))
+                    .filter_map(|(i, (p, rel))| {
                         let name = rel.rsplit('/').next().unwrap_or(rel);
-                        score(&q, name, rel).map(|s| (s, rel.len(), p))
+                        score_lc(&q, name, rel).map(|s| (s, rel.len(), i, p))
                     }).collect();
-                hits.sort_by_key(|x| (x.0, x.1));
-                out.extend(hits.into_iter().take(MAX_FILES).map(|x| QItem::File(x.2.clone())));
+                if hits.len() > MAX_FILES {
+                    hits.select_nth_unstable_by_key(MAX_FILES - 1, |x| (x.0, x.1, x.2));
+                    hits.truncate(MAX_FILES);
+                }
+                hits.sort_by_key(|x| (x.0, x.1, x.2));
+                out.extend(hits.into_iter().map(|x| QItem::File(x.3.clone())));
             }
         }
         out
@@ -108,12 +120,13 @@ impl Nib {
 
     pub(crate) fn qs_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
-        let n = self.qs_items().len();
+        let items = self.qs_items();
+        let n = items.len();
         match k.key.as_str() {
             "escape" => self.qs = None,
             "p" if k.modifiers.control && !k.modifiers.alt => self.qs = None,
             "enter" => {
-                let it = self.qs.as_ref().and_then(|q| self.qs_items().get(q.sel.min(n.saturating_sub(1))).cloned());
+                let it = self.qs.as_ref().and_then(|q| items.get(q.sel.min(n.saturating_sub(1))).cloned());
                 if let Some(it) = it { self.qs_pick(it, cx); }
             }
             "down" | "up" => if let Some(q) = self.qs.as_mut() {
@@ -143,14 +156,15 @@ impl Nib {
         let row_h = 30.0f32;
         let list = div().id("qs-list").flex().flex_col().max_h(px(row_h * 10.0)).overflow_y_scroll().track_scroll(&qs.scroll)
             .children(items.iter().cloned().enumerate().map(|(i, it)| {
-                let (name, dir, dirty, ic, on_tab) = match &it {
+                let (name, path, dirty, on_tab) = match &it {
                     QItem::Tab(ti) => {
                         let t = &self.tabs[*ti];
-                        let dirty = matches!(&t.buf, Buf::Edit(e) if e.dirty());
-                        (t.name.to_string(), dir_of(&rel_of(self.root.as_ref(), &t.path)), dirty, fileicons::file_id(&name_of(&t.path)), *ti == self.active)
+                        (t.name.to_string(), &t.path, matches!(&t.buf, Buf::Edit(e) if e.dirty()), *ti == self.active)
                     }
-                    QItem::File(path) => (name_of(path), dir_of(&rel_of(self.root.as_ref(), path)), false, fileicons::file_id(&name_of(path)), false),
+                    QItem::File(path) => (name_of(path), path, false, false),
                 };
+                let dir = dir_of(&rel_of(self.root.as_ref(), path));
+                let ic = fileicons::file_id(&name_of(path));
                 let it2 = it.clone();
                 h_flex().id(("qs", i)).h(px(row_h)).flex_none().px_2().gap_2().items_center().rounded(px(theme::CTRL)).cursor_pointer()
                     .when(i == sel, |d| d.bg(p.selection.opacity(0.6))).when(i != sel, |d| d.hover(|d| d.bg(p.hover)))

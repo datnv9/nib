@@ -6,14 +6,15 @@
 //! -> the per-session and global rate limits (counted once the body parsed).
 //! Hunk patches are rebuilt on the server from the current diff (index + hash); client patch text is never
 //! applied. Every write is appended (no content, JSON lines) to `audit.log` in the state directory before it runs.
-use crate::api::{git_run, git_top, ok, root_by_id, DIFF_FLAGS};
+use crate::api::{git_run, git_slot, git_top, ok, root_by_id, DIFF_FLAGS};
 use crate::gitx::{self, DIFF_CAP};
 use crate::http::{Request, Response};
 use crate::sec::{self, ApiErr, Root};
-use crate::server::{AuthKind, Slot, State};
+use crate::server::{AuthKind, State};
 use crate::sys;
 use serde_json::{json, Value};
-use std::collections::{HashMap, VecDeque};
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::net::IpAddr;
@@ -563,16 +564,10 @@ fn arm(st: &State, req: &Request, g: &Gate) -> R {
 }
 
 fn disarm(st: &State, req: &Request, g: &Gate) -> R {
-    let _ = body_lenient(req);
     st.edit.charge(&g.sid, "disarm")?;
     begin(st, req, "disarm", "-")?;
     st.edit.apply_disarm(&g.sid)?;
     ok(status_json(st, Some(&g.sid)))
-}
-
-/// Disarm accepts any body (the UI sends `{}`).
-fn body_lenient(req: &Request) -> Option<Value> {
-    serde_json::from_slice(&req.body).ok()
 }
 
 // ---------------------------------------------------------------- request parsing / paths
@@ -687,9 +682,7 @@ pub fn augment_diff(root: &Root, path: &str, v: &mut Value) {
 // ---------------------------------------------------------------- git writes
 
 fn git_input(st: &State, root: &Root, args: &[&str], input: &[u8]) -> Result<gitx::GitOut, ApiErr> {
-    let _slot = Slot::acquire(&st.git_jobs, 6).ok_or_else(|| ApiErr::new(503, "server busy, try again"))?;
-    let trust = if st.trust_git { Some(root.path.as_path()) } else { None };
-    gitx::run_with_input(&root.path, trust, args, input, Duration::from_secs(20), 64 * 1024).map_err(|e| if e.contains("timed out") { ApiErr::new(504, e) } else { ApiErr::new(500, "git is not available") })
+    git_slot(st, root, |trust| gitx::run_with_input(&root.path, trust, args, input, Duration::from_secs(20), 64 * 1024))
 }
 
 fn git_ok(o: &gitx::GitOut, what: &str) -> Result<(), ApiErr> {
@@ -768,10 +761,8 @@ fn apply_patch(st: &State, root: &Root, patch: &[u8], cached: bool, reverse: boo
 /// Refuse paths whose git attributes name a filter driver (LFS, git-crypt, ...): the server runs git with all
 /// filters switched off, so staging / restoring / writing such a file would store the raw content.
 fn refuse_filters(st: &State, root: &Root, rels: &[String]) -> Result<(), ApiErr> {
-    let _slot = Slot::acquire(&st.git_jobs, 6).ok_or_else(|| ApiErr::new(503, "server busy, try again"))?;
-    let trust = if st.trust_git { Some(root.path.as_path()) } else { None };
     let input = rels.join("\0") + "\0";
-    let o = gitx::run_with_input(&root.path, trust, &["check-attr", "-z", "--stdin", "filter"], input.as_bytes(), Duration::from_secs(20), 8 * 1024 * 1024).map_err(|e| if e.contains("timed out") { ApiErr::new(504, e) } else { ApiErr::new(500, "git is not available") })?;
+    let o = git_slot(st, root, |trust| gitx::run_with_input(&root.path, trust, &["check-attr", "-z", "--stdin", "filter"], input.as_bytes(), Duration::from_secs(20), 8 * 1024 * 1024))?;
     if o.code != 0 {
         if o.stderr.to_ascii_lowercase().contains("not a git repository") {
             return Ok(()); // a plain folder: nothing to filter
@@ -817,16 +808,17 @@ fn stage_like(st: &State, req: &Request, g: &Gate, mode: Mode) -> R {
     let v = body_charged(st, req, g)?;
     let (idx, root) = pick_root(st, &v)?;
     let (_, prefix) = git_top(st, idx, root)?;
-    let op = if mode == Mode::Stage { "stage" } else { "unstage" };
+    let staging = mode == Mode::Stage;
+    let op = if staging { "stage" } else { "unstage" };
     if v.get("hunk").is_some() {
         let (path, index, hash) = hunk_ref(&v)?;
         let rel = wpath(root, &path, false)?;
-        if mode == Mode::Stage {
+        if staging {
             refuse_staging(st, root, std::slice::from_ref(&rel))?;
         }
         begin(st, req, &format!("{op}-hunk"), &format!("{}:{rel}#{index}", root.id))?;
-        let patch = rebuild_hunk(st, root, &prefix, &rel, mode == Mode::Unstage, index, &hash)?;
-        apply_patch(st, root, &patch, true, mode == Mode::Unstage)?;
+        let patch = rebuild_hunk(st, root, &prefix, &rel, !staging, index, &hash)?;
+        apply_patch(st, root, &patch, true, !staging)?;
         return ok(json!({ "ok": true }));
     }
     let arr = v.get("paths").and_then(Value::as_array).ok_or_else(|| ApiErr::new(400, "missing paths"))?;
@@ -834,22 +826,23 @@ fn stage_like(st: &State, req: &Request, g: &Gate, mode: Mode) -> R {
         return Err(ApiErr::new(400, format!("give 1..{MAX_PATHS} paths")));
     }
     let mut rels: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
     for p in arr {
         let p = p.as_str().ok_or_else(|| ApiErr::new(400, "paths must be strings"))?;
         let rel = wpath(root, p, false)?;
-        if mode == Mode::Stage && root.path.join(&rel).is_dir() {
+        if staging && root.path.join(&rel).is_dir() {
             // a whole untracked/changed folder: stage its files one by one, skipping secrets
             let o = git_run(st, root, &["ls-files", "-z", "-o", "-m", "-d", "--exclude-standard", "--", rel.as_str()], 8 * 1024 * 1024)?;
             git_ok(&o, "ls-files")?;
-            for n in o.stdout.split(|&b| b == 0).filter(|n| !n.is_empty()) {
+            for n in gitx::nul_records(&o.stdout) {
                 let n = String::from_utf8_lossy(n).into_owned();
-                if wpath(root, &n, false).is_ok() && !leaf_is_nib_tmp(&n) && !rels.contains(&n) {
+                if wpath(root, &n, false).is_ok() && !leaf_is_nib_tmp(&n) && seen.insert(n.clone()) {
                     rels.push(n);
                 }
             }
-        } else if mode == Mode::Stage && leaf_is_nib_tmp(&rel) {
+        } else if staging && leaf_is_nib_tmp(&rel) {
             return Err(ApiErr::new(400, "temporary save files (.*.nibsave-*.tmp) are never staged"));
-        } else if !rels.contains(&rel) {
+        } else if seen.insert(rel.clone()) {
             rels.push(rel);
         }
     }
@@ -859,11 +852,11 @@ fn stage_like(st: &State, req: &Request, g: &Gate, mode: Mode) -> R {
     if rels.len() > 5000 {
         return Err(ApiErr::new(400, "too many files"));
     }
-    if mode == Mode::Stage {
+    if staging {
         refuse_staging(st, root, &rels)?;
     }
     begin(st, req, op, &format!("{}:{}", root.id, audit_paths(&rels)))?;
-    let mut args: Vec<&str> = if mode == Mode::Stage { vec!["add", "--"] } else { vec!["reset", "-q", "--"] };
+    let mut args: Vec<&str> = if staging { vec!["add", "--"] } else { vec!["reset", "-q", "--"] };
     args.extend(rels.iter().map(String::as_str));
     let o = git_run(st, root, &args, 64 * 1024)?;
     git_ok(&o, op)?;
@@ -942,7 +935,7 @@ fn commit(st: &State, req: &Request, g: &Gate) -> R {
     }
     let o = git_run(st, root, &["diff", "--cached", "--name-only", "-z", "--no-renames", "--ignore-submodules=all"], 8 * 1024 * 1024)?;
     git_ok(&o, "diff")?;
-    let names: Vec<String> = o.stdout.split(|&b| b == 0).filter(|n| !n.is_empty()).map(|n| String::from_utf8_lossy(n).into_owned()).collect();
+    let names: Vec<String> = gitx::nul_records(&o.stdout).map(|n| String::from_utf8_lossy(n).into_owned()).collect();
     if names.is_empty() {
         return Err(ApiErr::new(400, "nothing is staged"));
     }
@@ -1108,6 +1101,26 @@ fn atomic_write(path: &Path, data: &[u8], orig: &std::fs::Metadata) -> Result<()
     Ok(())
 }
 
+/// Every CRLF and lone CR becomes LF; borrowed when there is no CR at all.
+fn normalize_eol(s: &str) -> Cow<'_, str> {
+    if !s.contains('\r') {
+        return Cow::Borrowed(s);
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
+        if c == '\r' {
+            if it.peek() == Some(&'\n') {
+                it.next();
+            }
+            out.push('\n');
+        } else {
+            out.push(c);
+        }
+    }
+    Cow::Owned(out)
+}
+
 fn save(st: &State, req: &Request, g: &Gate) -> R {
     let v = body_charged(st, req, g)?;
     let (_, root) = pick_root(st, &v)?;
@@ -1135,13 +1148,16 @@ fn save(st: &State, req: &Request, g: &Gate) -> R {
         let line = first_diff_line(&t.text, &content.replace("\r\n", "\n"));
         return Ok(Response::json(409, &json!({ "error": "the file changed on disk since you opened it; reload it and redo your edit", "currentHash": cur, "hint": { "firstDifferenceLine": line, "diskBytes": raw.len() } })));
     }
-    let lf = content.replace("\r\n", "\n").replace('\r', "\n");
-    let body = if t.crlf { lf.replace('\n', "\r\n") } else { lf };
-    let mut out: Vec<u8> = Vec::with_capacity(body.len() + 3);
+    let lf = normalize_eol(content);
+    let mut out: Vec<u8> = Vec::with_capacity(lf.len() + 3);
     if t.bom {
         out.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
     }
-    out.extend_from_slice(body.as_bytes());
+    if t.crlf {
+        out.extend_from_slice(lf.replace('\n', "\r\n").as_bytes());
+    } else {
+        out.extend_from_slice(lf.as_bytes());
+    }
     if out == raw {
         return ok(json!({ "ok": true, "hash": cur, "size": raw.len(), "unchanged": true }));
     }

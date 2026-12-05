@@ -41,6 +41,11 @@ pub fn run_with_input(cwd: &Path, trust: Option<&Path>, args: &[&str], input: &[
     spawn_git(cwd, trust, &overrides, None, args, timeout, cap, Some(input))
 }
 
+/// Non-empty records of NUL-separated git output (`-z`).
+pub fn nul_records(b: &[u8]) -> impl Iterator<Item = &[u8]> {
+    b.split(|&x| x == 0).filter(|r| !r.is_empty())
+}
+
 /// The null device as git spells it (used to switch hooks / attributes off).
 pub const NULL_FILE: &str = if cfg!(windows) { "NUL" } else { "/dev/null" };
 
@@ -55,7 +60,7 @@ fn filter_overrides(cwd: &Path, trust: Option<&Path>, ceiling: Option<&Path>) ->
         return Err("cannot read git configuration".into());
     }
     let mut names: Vec<String> = Vec::new();
-    for rec in o.stdout.split(|&b| b == 0).filter(|r| !r.is_empty()) {
+    for rec in nul_records(&o.stdout) {
         let key = rec.split(|&b| b == b'\n').next().unwrap_or(rec);
         let key = String::from_utf8_lossy(key);
         let Some(rest) = key.strip_prefix("filter.") else { continue };
@@ -161,6 +166,7 @@ fn spawn_git(cwd: &Path, trust: Option<&Path>, overrides: &[String], ceiling: Op
     });
     let start = Instant::now();
     let mut timed_out = false;
+    let mut nap = Duration::from_micros(250);
     let code = loop {
         match child.try_wait() {
             Ok(Some(s)) => break s.code().unwrap_or(-1),
@@ -178,7 +184,8 @@ fn spawn_git(cwd: &Path, trust: Option<&Path>, overrides: &[String], ceiling: Op
             let _ = child.wait();
             break -1;
         }
-        std::thread::sleep(Duration::from_millis(5));
+        std::thread::sleep(nap);
+        nap = (nap * 2).min(Duration::from_millis(5));
     };
     let stdout = t_out.join().unwrap_or_default();
     let stderr = t_err.join().unwrap_or_default();

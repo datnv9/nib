@@ -71,10 +71,6 @@ fn is_subresource(req: &Request) -> bool {
     )
 }
 
-fn ip_matches(c: &Cap, ip: IpAddr) -> bool {
-    c.ip == ip
-}
-
 /// Look a capability up (constant-shape: 128-bit random keys). Bound to the minting IP; HTML capabilities
 /// slide only on sub-resource requests (`slide`), always under the hard cap.
 fn lookup(st: &State, id: &str, ip: IpAddr, slide: bool) -> Option<CapKind> {
@@ -88,7 +84,7 @@ fn lookup(st: &State, id: &str, ip: IpAddr, slide: bool) -> Option<CapKind> {
         m.remove(id);
         return None;
     }
-    if !ip_matches(c, ip) {
+    if c.ip != ip {
         return None;
     }
     if slide && matches!(c.kind, CapKind::Html { .. }) {
@@ -266,7 +262,7 @@ mod tests {
     fn cap_is_bound_to_minting_ip() {
         let now = Instant::now();
         let c = Cap { kind: CapKind::Mermaid, ip: IpAddr::from([10, 0, 0, 1]), exp: now, hard: now };
-        assert!(ip_matches(&c, IpAddr::from([10, 0, 0, 1])));
-        assert!(!ip_matches(&c, IpAddr::from([10, 0, 0, 2])));
+        assert!(c.ip == IpAddr::from([10, 0, 0, 1]));
+        assert!(c.ip != IpAddr::from([10, 0, 0, 2]));
     }
 }

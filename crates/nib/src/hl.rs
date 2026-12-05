@@ -153,7 +153,7 @@ fn kind_of(n: &str) -> K {
         "keyword" => if has(&["control", "return", "conditional", "repeat", "exception", "import", "directive", "preproc", "include", "coroutine"]) { K::Control } else { K::Keyword },
         "conditional" | "repeat" | "exception" | "include" | "preproc" | "define" => K::Control,
         "storage" | "boolean" | "self" => K::Keyword,
-        "string" => if has(&["escape"]) { K::Escape } else if has(&["regex", "regexp"]) { K::Regex } else if has(&["key"]) { K::Variable } else { K::String },
+        "string" => if has(&["escape"]) { K::Escape } else if has(&["regex"]) { K::Regex } else if has(&["key"]) { K::Variable } else { K::String },
         "character" => K::String,
         "escape" => K::Escape,
         "regex" | "regexp" => K::Regex,

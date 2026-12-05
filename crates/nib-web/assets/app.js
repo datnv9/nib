@@ -184,10 +184,9 @@
     return new Promise((resolve) => {
       const bar = $('#editbar');
       const inp = h('input', { type: 'text', id: 'armcode', class: 'armcode', autocomplete: 'off', autocapitalize: 'characters', spellcheck: 'false', maxlength: '12', placeholder: 'XXXX-XXXX', 'aria-label': 'Arm code', name: 'nib-arm-' + Math.random().toString(36).slice(2) });
-      const done = (v) => { resolve(v); };
-      const go = h('button', { class: 'btn sm', type: 'button', onclick: () => done(inp.value) }, 'Arm');
-      const no = h('button', { class: 'btn sm', type: 'button', onclick: () => done(null) }, 'Cancel');
-      inp.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') done(inp.value); else if (ev.key === 'Escape') done(null); });
+      const go = h('button', { class: 'btn sm', type: 'button', onclick: () => resolve(inp.value) }, 'Arm');
+      const no = h('button', { class: 'btn sm', type: 'button', onclick: () => resolve(null) }, 'Cancel');
+      inp.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') resolve(inp.value); else if (ev.key === 'Escape') resolve(null); });
       bar.replaceChildren(h('span', { class: 'note', text: 'Arm code (ask your agent or read the console that started the server): ' }), inp, go, no);
       inp.focus();
     });
@@ -204,7 +203,10 @@
     try { const r = await api(path, null, body); await refreshEdit(); return r; }
     catch (e) { await refreshEdit(); if (e.status === 409) toast('Changed on disk since you looked. Reload and try again.'); else toast(e.message); return null; }
   }
-  const wr = (...a) => h('button', Object.assign({ type: 'button' }, a[0]), ...a.slice(1));
+  const wr = (props, ...kids) => h('button', { type: 'button', ...props }, ...kids);
+  // a stage / unstage button: runs the write, re-renders on success
+  const act = (label, url, body) => wr({ class: 'btn sm', onclick: async () => { if (await write(url, body)) render(); } }, label);
+  const confirmTwice = (first, second) => confirm(first) && confirm(second);
 
   // ---------- routing ----------
   function parseHash() {
@@ -453,7 +455,8 @@
       const ta = h('textarea', { class: 'inp mono editor', spellcheck: 'false', autocapitalize: 'off', 'aria-label': 'File contents' }); ta.value = r.content;
       const dirty = h('span', { class: 'note dirty', text: '' }), msg = h('div', { class: 'note', role: 'alert' });
       const isDirty = () => ta.value !== r.content;
-      ta.addEventListener('input', () => { dirty.textContent = isDirty() ? '● unsaved changes' : ''; });
+      let raf = 0;
+      ta.addEventListener('input', () => { if (raf) return; raf = requestAnimationFrame(() => { raf = 0; dirty.textContent = isDirty() ? '● unsaved changes' : ''; }); });
       const close = () => { box.remove(); box = null; body.hidden = false; };
       const cancel = wr({ class: 'btn', onclick: () => { if (isDirty() && !confirm('Discard your unsaved edits?')) return; close(); } }, 'Cancel');
       const save = wr({ class: 'btn pri', onclick: async () => {
@@ -1083,30 +1086,27 @@
   // ---------- write actions (visible only while armed) ----------
   const hunkRef = (ctx, hi) => ({ path: ctx.path, index: hi, hash: ctx.hashes[hi] });
   function hunkActions(ctx, hi) {
-    const done = () => render();
     const box = h('span', { class: 'wr hact' });
-    if (ctx.staged) box.append(wr({ class: 'btn sm', onclick: async () => { if (await write('/api/unstage', { root: ctx.root, hunk: hunkRef(ctx, hi) })) done(); } }, 'Unstage hunk'));
+    if (ctx.staged) box.append(act('Unstage hunk', '/api/unstage', { root: ctx.root, hunk: hunkRef(ctx, hi) }));
     else box.append(
-      wr({ class: 'btn sm', onclick: async () => { if (await write('/api/stage', { root: ctx.root, hunk: hunkRef(ctx, hi) })) done(); } }, 'Stage hunk'),
+      act('Stage hunk', '/api/stage', { root: ctx.root, hunk: hunkRef(ctx, hi) }),
       wr({ class: 'btn sm danger', onclick: async () => {
-        if (!confirm('Discard this change in ' + ctx.path + '?\nThe lines go back to the last committed version. This cannot be undone.')) return;
-        if (!confirm('Really discard it? There is no undo.')) return;
-        if (await write('/api/discard', { root: ctx.root, hunk: hunkRef(ctx, hi), confirm: true, expect: ctx.fileHash })) done();
+        if (!confirmTwice('Discard this change in ' + ctx.path + '?\nThe lines go back to the last committed version. This cannot be undone.', 'Really discard it? There is no undo.')) return;
+        if (await write('/api/discard', { root: ctx.root, hunk: hunkRef(ctx, hi), confirm: true, expect: ctx.fileHash })) render();
       } }, 'Discard hunk'));
     return box;
   }
   async function discardFile(root, it) {
     let r; try { r = await api('/api/diff', { root, path: it.path, staged: 0, context: 3 }); } catch (e) { toast(e.message); return; }
     if (!r.fileHash) { toast('Cannot discard this file here'); return; }
-    if (!confirm((it.status === '?' ? 'Delete the untracked file ' : 'Discard ALL unstaged changes in ') + it.path + '?\nThis cannot be undone.')) return;
-    if (!confirm('Really? There is no undo.')) return;
+    if (!confirmTwice((it.status === '?' ? 'Delete the untracked file ' : 'Discard ALL unstaged changes in ') + it.path + '?\nThis cannot be undone.', 'Really? There is no undo.')) return;
     if (await write('/api/discard', { root, path: it.path, confirm: true, expect: r.fileHash })) render();
   }
   function fileActions(root, it) {
     const box = h('span', { class: 'wr hact' });
-    if (it.staged) box.append(wr({ class: 'btn sm', onclick: async () => { if (await write('/api/unstage', { root, paths: [it.path] })) render(); } }, 'Unstage'));
+    if (it.staged) box.append(act('Unstage', '/api/unstage', { root, paths: [it.path] }));
     else box.append(
-      wr({ class: 'btn sm', onclick: async () => { if (await write('/api/stage', { root, paths: [it.path] })) render(); } }, 'Stage'),
+      act('Stage', '/api/stage', { root, paths: [it.path] }),
       it.status === 'U' ? null : wr({ class: 'btn sm danger', onclick: () => discardFile(root, it) }, 'Discard'));
     return box;
   }

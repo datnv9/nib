@@ -46,9 +46,6 @@ pub const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartSc
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind { Html, Mermaid }
 
-/// Browser args used for a webview of `kind`. Identical for every kind on purpose (tested).
-pub fn browser_args(_kind: Kind) -> &'static str { BROWSER_ARGS }
-
 fn origin(scheme: &str) -> String { format!("http://{scheme}.localhost/") }
 
 /// Fresh unguessable custom-scheme name per HTML webview (`nibh` + 32 hex): a separate origin each, so localStorage /
@@ -471,7 +468,7 @@ pub struct Html {
     stamp: Cell<u64>,
 }
 
-struct Engine { view: WebView, ready: bool, created: Instant }
+struct Engine { view: WebView, ready: bool }
 
 struct St {
     ctx: Option<WebContext>,
@@ -526,13 +523,12 @@ impl Wv {
 
     pub fn has_html(&self, tab: u64) -> bool { self.st.borrow().htmls.iter().any(|h| h.tab == tab) }
     pub fn count_html(&self) -> usize { self.st.borrow().htmls.len() }
-    pub fn has_any(&self) -> bool { let s = self.st.borrow(); !s.htmls.is_empty() || s.engine.is_some() }
     pub fn html_view(&self, tab: u64) -> Option<Rc<Handle>> { self.st.borrow().htmls.iter().find(|h| h.tab == tab).map(|h| h.hnd.clone()) }
 
     pub fn dir(&self) -> PathBuf { self.st.borrow().dir.clone() }
 
     /// Common builder: every option here is identical for all webviews (args included).
-    fn builder<'a>(ctx: &'a mut WebContext, kind: Kind) -> WebViewBuilder<'a> {
+    fn builder<'a>(ctx: &'a mut WebContext) -> WebViewBuilder<'a> {
         WebViewBuilder::new_with_web_context(ctx)
             .with_incognito(true)
             .with_devtools(false)
@@ -543,7 +539,7 @@ impl Wv {
             .with_clipboard(false)
             .with_background_color((255, 255, 255, 255))
             .with_theme(wry::Theme::Light)
-            .with_additional_browser_args(browser_args(kind).to_string())
+            .with_additional_browser_args(BROWSER_ARGS.to_string())
             .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
             .with_download_started_handler(|_, _| false)
             .with_permission_handler(|_| PermissionResponse::Deny)
@@ -624,7 +620,7 @@ impl Wv {
         let start = format!("{}{}", origin(&scheme), &MAIN_PATH[1..]);
         let (nav_start, nav_prefix, tx, tx2) = (start.clone(), origin(&scheme), self.tx.clone(), self.tx.clone());
         let sh = shared.clone();
-        let mut b = Self::builder(&mut ctx, Kind::Html)
+        let mut b = Self::builder(&mut ctx)
             .with_asynchronous_custom_protocol(scheme.clone(), move |_id, req, responder| handle_html_async(&sh, req, responder))
             .with_navigation_handler(move |u| {
                 // The initial document (and its own #fragments / reloads) only; link clicks to http(s) are offered to the app.
@@ -728,7 +724,6 @@ impl Wv {
 
     pub fn engine_exists(&self) -> bool { self.st.borrow().engine.is_some() }
     pub fn engine_ready(&self) -> bool { self.st.borrow().engine.as_ref().is_some_and(|e| e.ready) }
-    pub fn engine_age(&self) -> Option<Duration> { self.st.borrow().engine.as_ref().map(|e| e.created.elapsed()) }
     pub fn set_engine_ready(&self) { if let Some(e) = self.st.borrow_mut().engine.as_mut() { e.ready = true; } }
     pub fn drop_engine(&self) { self.st.borrow_mut().engine = None; }
 
@@ -746,7 +741,7 @@ impl Wv {
         };
         let start = origin(MMD_SCHEME);
         let (nav_start, tx) = (start.clone(), self.tx.clone());
-        let view = Self::builder(&mut ctx, Kind::Mermaid)
+        let view = Self::builder(&mut ctx)
             .with_custom_protocol(MMD_SCHEME.to_string(), move |_id, req| handle_mmd(req))
             .with_navigation_handler(move |u| u == nav_start)
             .with_ipc_handler(move |r| { let _ = tx.try_send(Ev::Mmd(r.body().clone())); })
@@ -760,7 +755,7 @@ impl Wv {
             drop(view);
             return Err(format!("WebView2 hardening failed: {e}"));
         }
-        self.st.borrow_mut().engine = Some(Engine { view, ready: false, created: Instant::now() });
+        self.st.borrow_mut().engine = Some(Engine { view, ready: false });
         Ok(())
     }
 
@@ -968,7 +963,7 @@ mod tests {
 
     #[test]
     fn network_is_dead_in_browser_args() {
-        let a = browser_args(Kind::Html);
+        let a = BROWSER_ARGS;
         for k in ["MAP * ~NOTFOUND", "--proxy-server=http://127.0.0.1:9", "<-loopback>", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp", "--webrtc-ip-handling-policy=disable_non_proxied_udp"] { assert!(a.contains(k), "{k}"); }
         assert!(!a.contains("EXCLUDE"), "*.localhost must not resolve to 127.0.0.1");
         assert!(csp_html(true).contains("connect-src 'none'") && csp_html(false).contains("connect-src 'none'"));
@@ -1036,9 +1031,8 @@ mod tests {
     }
 
     #[test]
-    fn browser_args_identical_for_every_webview() {
-        assert_eq!(browser_args(Kind::Html), browser_args(Kind::Mermaid));
-        assert!(browser_args(Kind::Html).contains("host-resolver-rules"));
+    fn browser_args_block_dns() {
+        assert!(BROWSER_ARGS.contains("host-resolver-rules"));
     }
 
     #[test]

@@ -63,10 +63,18 @@ pub fn cmp_keys(a: &SortKey, b: &SortKey) -> Ordering {
     }
 }
 
+/// `h.to_lowercase().contains(ql)` for an already lower-case `ql`, without allocating when `h` is ASCII.
+fn ci_contains(h: &str, ql: &str) -> bool {
+    if !h.is_ascii() { return h.to_lowercase().contains(ql); }
+    if !ql.is_ascii() { return false; }
+    let (h, q) = (h.as_bytes(), ql.as_bytes());
+    q.is_empty() || (q.len() <= h.len() && h.windows(q.len()).any(|w| w.eq_ignore_ascii_case(q)))
+}
+
 /// Row indices to show: rows containing `filter` (case-insensitive, any cell), stably sorted by column (empty cells always last).
 pub fn derive_order(t: &Table, sort: Option<(usize, bool)>, filter: &str) -> Vec<u32> {
     let q = filter.to_lowercase();
-    let mut idx: Vec<u32> = (0..t.rows.len() as u32).filter(|&i| q.is_empty() || t.rows[i as usize].iter().any(|c| c.to_lowercase().contains(&q))).collect();
+    let mut idx: Vec<u32> = (0..t.rows.len() as u32).filter(|&i| q.is_empty() || t.rows[i as usize].iter().any(|c| ci_contains(c, &q))).collect();
     if let Some((col, asc)) = sort {
         let keys: Vec<SortKey> = idx.iter().map(|&i| t.rows[i as usize].get(col).map(|s| sort_key(s)).unwrap_or(SortKey::Empty)).collect();
         let mut pos: Vec<usize> = (0..idx.len()).collect();
@@ -224,7 +232,7 @@ pub fn reveal(a: &Arena, open: &mut [bool], extra: &mut HashMap<u32, usize>, i: 
 /// Case-insensitive match of a query (already lowercased) against key or scalar text.
 pub fn node_matches(n: &ANode, ql: &str) -> bool {
     if ql.is_empty() { return false; }
-    n.key.as_deref().is_some_and(|k| k.to_lowercase().contains(ql)) || (!matches!(n.kind, Kind::Array | Kind::Object) && n.preview.to_lowercase().contains(ql))
+    n.key.as_deref().is_some_and(|k| ci_contains(k, ql)) || (!matches!(n.kind, Kind::Array | Kind::Object) && ci_contains(&n.preview, ql))
 }
 
 /// Matching nodes in document order (capped).
