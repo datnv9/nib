@@ -149,6 +149,10 @@ Stop it when finished: nib serve --stop
 Never print or log the token part of the url (?t=...) anywhere except to the human who asked.
 ```
 
+## License
+
+MIT, see [LICENSE](LICENSE). Bundled third-party assets keep their own licenses (file icons: `assets/fileicons/THIRD-PARTY-NOTICES.md`; Mermaid: `crates/nib-web/assets/vendor/LICENSE-mermaid`).
+
 ## Known limitations
 
 - Windows 10/11 x64 only. No macOS or Linux build.

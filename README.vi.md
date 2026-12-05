@@ -149,6 +149,10 @@ Stop it when finished: nib serve --stop
 Never print or log the token part of the url (?t=...) anywhere except to the human who asked.
 ```
 
+## Giấy phép
+
+MIT, xem [LICENSE](LICENSE). Tài sản của bên thứ ba giữ giấy phép riêng (icon file: `assets/fileicons/THIRD-PARTY-NOTICES.md`; Mermaid: `crates/nib-web/assets/vendor/LICENSE-mermaid`).
+
 ## Hạn chế đã biết
 
 - Chỉ Windows 10/11 x64. Không có bản macOS hay Linux.
