@@ -1,4 +1,5 @@
 [package]
+license = "MIT"
 name = "nib"
 build = "build.rs"
 version = "0.1.0"
