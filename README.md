@@ -1,0 +1,164 @@
+# Nib
+
+A small, fast, native Windows editor for one job: opening a project quickly so a human can review what an AI agent did.
+
+Vietnamese version: [README.vi.md](README.vi.md). More detail: [docs/install.md](docs/install.md), [docs/architecture.md](docs/architecture.md), [docs/web-remote.md](docs/web-remote.md).
+
+Version 0.1.0 (pre-release). Windows 10/11, x64.
+
+## Why
+
+Coding agents now write most of the code. The human's work has moved from typing to reviewing: open the repository, read files, look at the diff, keep the good hunks, throw away the bad ones. A full IDE is a heavy tool for that. It loads extensions, indexes the project, starts language servers, and takes seconds to open.
+
+Nib is built for the review loop only:
+
+- Open a folder or file and see it almost immediately. Files are memory-mapped, so very large files open without being read in full.
+- Read text with syntax colours, search, and look at git changes.
+- Accept or discard changes at file, hunk or line level (stage / unstage / reject).
+- Review from a phone through a read-only web view when you are away from the desk.
+- One native executable written in Rust with GPUI. No Electron, no extension host.
+
+Non-goals (deliberately not built, and not planned):
+
+- Running or debugging code. There is no run button, debugger or task runner.
+- Extensions or plugins.
+- Language servers: no completion, no go-to-definition, no diagnostics, no refactoring.
+- Being a daily IDE or a VS Code replacement. Editing exists (typing, undo, find/replace, save) but is basic.
+- Cross-platform support. Windows only today (the terminal uses ConPTY, the HTML preview uses WebView2, the shell menu is a Windows COM handler).
+- Git operations beyond review: no commit, push, pull, branch or merge UI. Staging, unstaging, rejecting and discarding only (plus a 3-way merge view for conflicted files).
+
+## Features
+
+Viewing and editing
+- Memory-mapped read-only view for large files with a parallel, sparse line index; editing uses a rope buffer with undo/redo and atomic save. Conflict detection when the file changed on disk.
+- Find / replace in file (case, word, regex, preserve case), find in files with include/exclude globs and .gitignore awareness, go to line.
+- Tabs, with the tab strip in the title bar. The strip scrolls horizontally when full and never covers the window buttons. Ctrl+P (or the chevron at the end of the strip) opens a searchable list of open tabs, plus project files when a folder is open.
+- Multi-pane: up to 3 horizontal editor panes (split, focus, join).
+- Light, dark or system theme (VS Code Dark Modern / Light Modern palettes). The Dark Modern syntax colours are being aligned in the current round.
+- Status bar language override: pick the language mode for a file by hand.
+
+Syntax highlighting
+- tree-sitter grammars for Rust, JavaScript, TypeScript, TSX, JSON, Python, Go, C, Java, HTML, CSS, Bash, PowerShell, PHP, Ruby, Lua, YAML, TOML, Markdown, Dockerfile, XML, INI. Files over 1 MB use a lighter lexer. SQL, C++ and C# use the built-in lexer unless the exe is built with the `grammar-sql`, `grammar-cpp`, `grammar-csharp` features (each adds 5 to 9.5 MB).
+
+File tree
+- Lazy tree (one directory level per expand, no recursive scan), file and folder icons by extension and special folder names, git status colours and badges.
+- Context menu: Open, Open to the Side, Reveal in File Explorer, Select for Compare / Compare with Selected, Copy Path, Copy Relative Path, Rename (F2), Delete (to the Recycle Bin), New File, New Folder, Find in Folder, Open in Integrated Terminal.
+
+Git change review
+- Changes list in the sidebar; split or unified diff per file.
+- Stage / unstage / reject a selection of lines, stage all / unstage all, discard a file (with confirmation).
+- 3-way merge view (ours | result | theirs) for conflicts.
+- Blame like GitLens: inline blame on the current line, optional blame gutter, hover card with commit details. Runs off the UI thread, only in repositories you have trusted.
+- Compare any two files, inside or outside a repository.
+- Git is called through the git CLI, with repository config neutralised (no fsmonitor, external diff, textconv, hooks or pager).
+
+Previews
+- Markdown (rendered natively), with Mermaid fences.
+- HTML in an embedded WebView2 (network blocked, scripts off by default).
+- Mermaid diagrams (`.mmd`, `.mermaid`, md fences).
+- Images (fit, zoom, pan, transparency checkerboard), SQLite databases (read-only: tables, paged grid, schema, read-only query), CSV / TSV grid, JSON / JSONC / JSONL / YAML / TOML as a collapsible tree.
+
+Terminal
+- Integrated terminal panel (ConPTY, Ctrl+`), wakes only on output; "Open in Integrated Terminal" from the folder menu.
+
+Windows integration
+- Right-click "Open with Nib" on files and "Open folder in Nib" on folders (Windows 11 top-level menu, classic menu fallback).
+- Optional PATH entry for the current user (no admin).
+
+Web view (for agents and phones)
+- `nib serve`, `nib preview`, `nib changes`: a read-only web UI over a token-protected server. See [docs/web-remote.md](docs/web-remote.md).
+
+## Keyboard shortcuts
+
+| Key | Action |
+|---|---|
+| Ctrl+S | Save |
+| Ctrl+W | Close tab |
+| Ctrl+F / Ctrl+H | Find / Replace |
+| Ctrl+Shift+F | Find in files |
+| F3 / Shift+F3 | Next / previous match |
+| Alt+C / Alt+W / Alt+R / Alt+P (in find box) | Case / whole word / regex / preserve case |
+| Ctrl+G | Go to line |
+| Ctrl+\ | Split editor right |
+| Ctrl+1, 2, 3 | Focus pane 1, 2, 3 |
+| Ctrl+K then Ctrl+Left / Right | Focus previous / next pane |
+| Ctrl+` | Show / hide terminal |
+| Ctrl+A, C, X, V, Z, Y (Ctrl+Shift+Z) | Select all, copy, cut, paste, undo, redo |
+| F2 / Del (in the tree) | Rename / delete |
+| Alt+F, E, V, G, T, H | Open the File, Edit, View, Git, Terminal, Help menu |
+| + / - / 0 / 1 (image tab) | Zoom in / out / fit / 100% |
+| Ctrl+P | Go to tab / file (search open tabs and project files) |
+
+## Quick start
+
+1. Download `nib-<version>-windows-x64.zip` from the GitHub Releases page (check it against the `.sha256` file), unzip it, or build from source. `nib.exe` is one self-contained file; see [docs/install.md](docs/install.md).
+2. Run it, then File > Open Folder. Or from a terminal: `nib C:\path\to\project`.
+3. Optional: `nib --install-menu --add-to-path` for the right-click entry and `nib` on PATH.
+
+Build from source:
+
+```
+cargo build --release --workspace
+```
+
+The toolchain is pinned in `rust-toolchain.toml`. Output: `target\release\nib.exe`.
+
+## Review workflow
+
+1. Let the agent finish. Open the project in Nib (right-click the folder, or `nib .`).
+2. Switch the sidebar to Changes. Click a file to open its diff.
+3. Read each hunk. Select lines and Stage selection to accept them, or Reject selection to discard them. Use Stage all to accept everything, or Discard file to drop a file's unstaged edits.
+4. Use blame to see which lines are committed history and which are uncommitted.
+5. Use Compare to diff two arbitrary files, for example an agent's generated output against a reference.
+6. Commit with your usual git tool; Nib does not commit.
+
+From an agent or script, `nib changes` and `nib preview` hand you a link for the same review in a browser, including on a phone.
+
+## Command line
+
+```
+nib [PATH...]                       open files/folders in the editor
+nib serve [PATH...] [options]       start the read-only web view (default: current folder, 127.0.0.1)
+nib preview PATH [--line N] [--diff] [--changes] [--json]
+nib changes [DIR] [--json]          link to the git changes review of DIR
+nib status [--json]                 list running servers
+nib stop [--port N]                 stop servers (also: nib serve --stop)
+nib --version | help
+serve options: --addr IP  --port N  --lan  --tailscale  --ttl 8h  --idle-timeout D  --background  --json
+               --token T  --allow-secrets-files  --trust-git  --log FILE
+nib --install-menu | --uninstall-menu | --purge | --status
+nib --add-to-path | --remove-path | --path-status
+```
+
+Exit codes: 0 ok, 1 error, 2 usage. Machine-readable output: add `--json`.
+
+### Agent snippet
+
+Paste into AGENTS.md or CLAUDE.md:
+
+```
+## Showing the human what to review
+Nib is installed. Do not paste long diffs into chat. Give the human a link instead.
+- Changed files for review:   nib changes --json
+- A specific file and line:   nib preview path/to/file --line 42 --json
+- A specific file's diff:     nib preview path/to/file --diff --json
+Each command prints one JSON line with a "url" field (it starts a read-only loopback server if none runs).
+Show that url to the human. The server is read-only and expires after 8 hours.
+For a phone on Tailscale add: nib serve --tailscale --background --json
+Stop it when finished: nib serve --stop
+Never print or log the token part of the url (?t=...) anywhere except to the human who asked.
+```
+
+## Known limitations
+
+- Windows 10/11 x64 only. No macOS or Linux build.
+- No installer and no signed binary yet; releases are portable zips with a SHA256 checksum. See "Packaging gaps" in [docs/install.md](docs/install.md). Unsigned exes may trigger SmartScreen.
+- The Windows 11 top-level right-click entry needs Developer Mode on (no admin, no certificate). Without it, or on Windows 10, Nib falls back to the classic menu (under "Show more options" on Windows 11).
+- HTML and Mermaid preview in the desktop app need the WebView2 runtime. Without it, those previews report it is unavailable; everything else still works.
+- The C runtime is linked statically (`.cargo/config.toml`), so no Visual C++ Redistributable is needed.
+- Basic editor: no multi-cursor, no code folding, no completion, no LSP, no spell check.
+- Tree-sitter highlighting is limited to files of 1 MB or less; larger files use a simpler lexer.
+- The web view is read-only by default. `nib serve --allow-edit` turns on an opt-in write mode (stage, unstage, discard, commit, edit text files; never a terminal). It only starts on localhost or a Tailscale address, and the browser must press "Enable editing" and type the arm code that the server prints (`EDIT ENABLED - arm code: XXXX-XXXX`, also in `arm-code-<port>.txt` in the Nib data folder; ask your agent or the CLI for it). The code is never sent over HTTP, so the url token alone can only read. 15 min idle, 60 min max from the first arm, one armed session at a time. Every write is logged as a JSON line in `audit.log` in the Nib data folder. `--lan` is plain HTTP.
+- Git features need `git` on PATH; blame and write operations work only in repositories you have marked as trusted in the app.
+- Right-click menu, PATH and "Delete all data" operations touch the registry and user PATH; they are reversible with the matching `--uninstall-menu`, `--remove-path`, `--purge` commands.
+- Tests were mostly automated plus screenshots on one machine (Windows 11 build 26300). Several dialogs and light-theme screens have not been checked by hand.

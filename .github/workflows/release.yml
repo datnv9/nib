@@ -1,0 +1,49 @@
+name: Release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain (from rust-toolchain.toml)
+        run: rustup show
+      - uses: Swatinem/rust-cache@v2
+      - name: Fetch dependencies (nib build.rs builds nib-shell with --offline)
+        run: cargo fetch --locked
+      - name: Build (static CRT, see .cargo/config.toml)
+        run: cargo build --release --workspace --locked
+      - name: Package
+        shell: pwsh
+        run: |
+          $ver = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { "dev-$($env:GITHUB_SHA.Substring(0,7))" }
+          $name = "nib-$ver-windows-x64"
+          New-Item -ItemType Directory -Force dist/$name | Out-Null
+          Copy-Item target/release/nib.exe, target/release/nib-web.exe dist/$name/
+          Copy-Item README.md, README.vi.md dist/$name/
+          Copy-Item -Recurse docs dist/$name/docs
+          if (Test-Path LICENSE*) { Copy-Item LICENSE* dist/$name/ }
+          Compress-Archive -Path dist/$name -DestinationPath dist/$name.zip
+          $h = (Get-FileHash dist/$name.zip -Algorithm SHA256).Hash.ToLower()
+          "$h  $name.zip" | Out-File -Encoding ascii dist/$name.zip.sha256
+          Get-Content dist/$name.zip.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nib-windows-x64
+          path: |
+            dist/*.zip
+            dist/*.sha256
+      - name: Publish GitHub release (tags only)
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*.zip
+            dist/*.sha256
+          generate_release_notes: true

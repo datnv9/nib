@@ -1,0 +1,164 @@
+# Nib
+
+Trình soạn thảo native, nhỏ và nhanh cho Windows, làm đúng một việc: mở nhanh một dự án để con người REVIEW những gì AI agent đã làm.
+
+Bản tiếng Anh: [README.md](README.md). Chi tiết (tiếng Anh): [docs/install.md](docs/install.md), [docs/architecture.md](docs/architecture.md), [docs/web-remote.md](docs/web-remote.md).
+
+Phiên bản 0.1.0 (chưa phát hành chính thức). Windows 10/11, x64.
+
+## Vì sao có Nib
+
+Agent giờ viết phần lớn code. Việc của con người chuyển từ gõ code sang review: mở repo, đọc file, xem diff, giữ phần tốt, bỏ phần xấu. IDE đầy đủ quá nặng cho việc này: nạp extension, lập chỉ mục, chạy language server, mở mất vài giây.
+
+Nib chỉ phục vụ vòng review:
+
+- Mở thư mục hoặc file gần như tức thì. File được mmap nên file rất lớn mở được mà không phải đọc hết.
+- Đọc text có tô màu cú pháp, tìm kiếm, xem thay đổi git.
+- Chấp nhận hoặc loại bỏ thay đổi theo file, hunk hoặc từng dòng (stage / unstage / reject).
+- Review từ điện thoại qua web view chỉ đọc khi không ngồi ở máy.
+- Một file thực thi native viết bằng Rust + GPUI. Không Electron, không extension host.
+
+Không nằm trong mục tiêu (cố ý không làm):
+
+- Chạy hoặc debug code: không có nút run, debugger, task runner.
+- Extension hoặc plugin.
+- Language server: không autocomplete, không go-to-definition, không chẩn đoán lỗi, không refactor.
+- Thay thế IDE hằng ngày hay VS Code. Có sửa file (gõ, undo, tìm/thay, lưu) nhưng ở mức cơ bản.
+- Đa nền tảng. Hiện chỉ Windows (terminal dùng ConPTY, xem HTML dùng WebView2, menu chuột phải là COM của Windows).
+- Thao tác git ngoài review: không commit, push, pull, branch, merge UI. Chỉ stage, unstage, reject, discard (cộng với màn hình merge 3 chiều cho file xung đột).
+
+## Tính năng
+
+Xem và sửa
+- Xem file lớn bằng mmap với chỉ mục dòng song song; sửa bằng rope buffer có undo/redo và lưu nguyên tử. Phát hiện file đã đổi trên đĩa.
+- Tìm / thay trong file (hoa thường, nguyên từ, regex, giữ kiểu chữ), tìm trong thư mục có include/exclude và theo .gitignore, đi tới dòng.
+- Tab nằm trên thanh tiêu đề. Thanh tab cuộn ngang khi đầy, không che nút cửa sổ. Ctrl+P (hoặc nút mũi tên cuối thanh tab) mở danh sách tìm kiếm tab đang mở và file trong thư mục dự án.
+- Nhiều pane: tối đa 3 pane ngang (chia, chuyển focus, gộp).
+- Giao diện sáng, tối hoặc theo hệ thống (bảng màu VS Code Dark Modern / Light Modern). Màu cú pháp Dark Modern đang được chỉnh trong đợt hiện tại.
+- Thanh trạng thái cho phép đổi thủ công ngôn ngữ của file.
+
+Tô màu cú pháp
+- Ngữ pháp tree-sitter cho Rust, JavaScript, TypeScript, TSX, JSON, Python, Go, C, Java, HTML, CSS, Bash, PowerShell, PHP, Ruby, Lua, YAML, TOML, Markdown, Dockerfile, XML, INI. File trên 1 MB dùng bộ lexer nhẹ hơn. SQL, C++, C# dùng lexer có sẵn, trừ khi build với feature `grammar-sql`, `grammar-cpp`, `grammar-csharp` (mỗi cái thêm 5 đến 9,5 MB).
+
+Cây thư mục
+- Cây nạp lười (mỗi lần mở chỉ đọc một cấp, không quét đệ quy), icon theo đuôi file và tên thư mục đặc biệt, màu và huy hiệu trạng thái git.
+- Menu chuột phải: Open, Open to the Side, Reveal in File Explorer, Select for Compare / Compare with Selected, Copy Path, Copy Relative Path, Rename (F2), Delete (vào Thùng rác), New File, New Folder, Find in Folder, Open in Integrated Terminal.
+
+Review thay đổi git
+- Danh sách Changes ở sidebar; diff dạng split hoặc unified cho từng file.
+- Stage / unstage / reject các dòng đã chọn, stage all / unstage all, discard cả file (có xác nhận).
+- Màn hình merge 3 chiều (ours | result | theirs) cho xung đột.
+- Blame kiểu GitLens: blame inline ở dòng hiện tại, cột blame tùy chọn, thẻ chi tiết commit khi rê chuột. Chạy ngoài luồng UI, chỉ trong repo bạn đã tin cậy.
+- So sánh hai file bất kỳ, trong hoặc ngoài repo.
+- Git gọi qua CLI, với cấu hình repo bị vô hiệu hóa (không fsmonitor, external diff, textconv, hook, pager).
+
+Xem trước
+- Markdown (vẽ native), gồm khối Mermaid.
+- HTML trong WebView2 nhúng (chặn mạng, mặc định tắt script).
+- Sơ đồ Mermaid (`.mmd`, `.mermaid`, khối trong md).
+- Ảnh (vừa khung, zoom, kéo, nền caro cho vùng trong suốt), SQLite chỉ đọc (bảng, lưới phân trang, schema, truy vấn chỉ đọc), lưới CSV / TSV, cây thu gọn được cho JSON / JSONC / JSONL / YAML / TOML.
+
+Terminal
+- Terminal tích hợp (ConPTY, Ctrl+`), chỉ thức khi có output; "Open in Integrated Terminal" từ menu thư mục.
+
+Tích hợp Windows
+- Chuột phải: "Open with Nib" cho file, "Open folder in Nib" cho thư mục (menu cấp cao nhất của Windows 11, có menu cổ điển dự phòng).
+- Tùy chọn thêm vào PATH của người dùng (không cần admin).
+
+Web view (cho agent và điện thoại)
+- `nib serve`, `nib preview`, `nib changes`: giao diện web chỉ đọc, bảo vệ bằng token. Xem [docs/web-remote.md](docs/web-remote.md).
+
+## Phím tắt
+
+| Phím | Tác dụng |
+|---|---|
+| Ctrl+S | Lưu |
+| Ctrl+W | Đóng tab |
+| Ctrl+F / Ctrl+H | Tìm / Thay |
+| Ctrl+Shift+F | Tìm trong thư mục |
+| F3 / Shift+F3 | Kết quả kế / trước |
+| Alt+C / Alt+W / Alt+R / Alt+P (trong ô tìm) | Hoa thường / nguyên từ / regex / giữ kiểu chữ |
+| Ctrl+G | Đi tới dòng |
+| Ctrl+\ | Chia editor sang phải |
+| Ctrl+1, 2, 3 | Focus pane 1, 2, 3 |
+| Ctrl+K rồi Ctrl+Trái / Phải | Focus pane trước / sau |
+| Ctrl+` | Hiện / ẩn terminal |
+| Ctrl+A, C, X, V, Z, Y (Ctrl+Shift+Z) | Chọn hết, copy, cắt, dán, undo, redo |
+| F2 / Del (trong cây) | Đổi tên / xóa |
+| Alt+F, E, V, G, T, H | Mở menu File, Edit, View, Git, Terminal, Help |
+| + / - / 0 / 1 (tab ảnh) | Phóng to / thu nhỏ / vừa khung / 100% |
+| Ctrl+P | Nhảy tới tab / file (tìm trong tab đang mở và file dự án) |
+
+## Bắt đầu nhanh
+
+1. Tải `nib-<version>-windows-x64.zip` ở trang GitHub Releases (đối chiếu với file `.sha256`), giải nén, hoặc tự build. `nib.exe` là một file độc lập; xem [docs/install.md](docs/install.md).
+2. Chạy, rồi File > Open Folder. Hoặc từ terminal: `nib C:\duong\dan\du-an`.
+3. Tùy chọn: `nib --install-menu --add-to-path` để có menu chuột phải và lệnh `nib` trong PATH.
+
+Build từ mã nguồn:
+
+```
+cargo build --release --workspace
+```
+
+Toolchain được ghim trong `rust-toolchain.toml`. Kết quả: `target\release\nib.exe`.
+
+## Quy trình review
+
+1. Chờ agent xong. Mở dự án trong Nib (chuột phải thư mục, hoặc `nib .`).
+2. Chuyển sidebar sang Changes. Bấm một file để mở diff.
+3. Đọc từng hunk. Chọn dòng rồi Stage selection để chấp nhận, hoặc Reject selection để bỏ. Stage all để chấp nhận tất cả, Discard file để bỏ thay đổi chưa stage của file.
+4. Dùng blame để biết dòng nào là lịch sử đã commit, dòng nào chưa commit.
+5. Dùng Compare để so hai file bất kỳ.
+6. Commit bằng công cụ git quen dùng; Nib không commit.
+
+Agent hoặc script có thể dùng `nib changes` và `nib preview` để lấy link review tương tự trong trình duyệt, kể cả trên điện thoại.
+
+## Dòng lệnh
+
+```
+nib [PATH...]                       mở file/thư mục trong editor
+nib serve [PATH...] [options]       chạy web view chỉ đọc (mặc định: thư mục hiện tại, 127.0.0.1)
+nib preview PATH [--line N] [--diff] [--changes] [--json]
+nib changes [DIR] [--json]          link review thay đổi git của DIR
+nib status [--json]                 liệt kê server đang chạy
+nib stop [--port N]                 dừng server (hoặc: nib serve --stop)
+nib --version | help
+tùy chọn serve: --addr IP  --port N  --lan  --tailscale  --ttl 8h  --idle-timeout D  --background  --json
+                --token T  --allow-secrets-files  --trust-git  --log FILE
+nib --install-menu | --uninstall-menu | --purge | --status
+nib --add-to-path | --remove-path | --path-status
+```
+
+Mã thoát: 0 ok, 1 lỗi, 2 sai cú pháp. Đầu ra cho máy: thêm `--json`.
+
+### Đoạn dán cho agent
+
+Dán vào AGENTS.md hoặc CLAUDE.md:
+
+```
+## Showing the human what to review
+Nib is installed. Do not paste long diffs into chat. Give the human a link instead.
+- Changed files for review:   nib changes --json
+- A specific file and line:   nib preview path/to/file --line 42 --json
+- A specific file's diff:     nib preview path/to/file --diff --json
+Each command prints one JSON line with a "url" field (it starts a read-only loopback server if none runs).
+Show that url to the human. The server is read-only and expires after 8 hours.
+For a phone on Tailscale add: nib serve --tailscale --background --json
+Stop it when finished: nib serve --stop
+Never print or log the token part of the url (?t=...) anywhere except to the human who asked.
+```
+
+## Hạn chế đã biết
+
+- Chỉ Windows 10/11 x64. Không có bản macOS hay Linux.
+- Chưa có trình cài đặt, chưa ký số; bản phát hành là zip portable kèm checksum SHA256. Xem mục "Packaging gaps" trong [docs/install.md](docs/install.md). Exe chưa ký có thể bị SmartScreen cảnh báo.
+- Mục chuột phải cấp cao nhất của Windows 11 cần bật Developer Mode (không cần admin, không cần chứng chỉ). Nếu không, hoặc trên Windows 10, Nib dùng menu cổ điển (nằm trong "Show more options" ở Windows 11).
+- Xem trước HTML và Mermaid trong app cần WebView2 Runtime. Thiếu thì chỉ các preview đó báo không dùng được; phần còn lại vẫn chạy.
+- Runtime C được liên kết tĩnh (`.cargo/config.toml`), không cần cài Visual C++ Redistributable.
+- Editor cơ bản: không multi-cursor, không code folding, không autocomplete, không LSP, không kiểm tra chính tả.
+- Tô màu tree-sitter chỉ cho file tối đa 1 MB; file lớn hơn dùng lexer đơn giản.
+- Web view mặc định chỉ đọc. `nib serve --allow-edit` bật chế độ ghi tùy chọn (stage, unstage, discard, commit, sửa file văn bản; không bao giờ có terminal). Chỉ chạy trên localhost hoặc địa chỉ Tailscale, và trình duyệt phải bấm "Enable editing" rồi nhập mã arm mà server in ra (`EDIT ENABLED - arm code: XXXX-XXXX`, cũng nằm trong `arm-code-<port>.txt` ở thư mục dữ liệu của Nib; hãy hỏi agent hoặc CLI để lấy mã). Mã không bao giờ gửi qua HTTP, nên token trong link chỉ đọc được, không ghi được. 15 phút không thao tác, tối đa 60 phút tính từ lần arm đầu tiên, mỗi lúc chỉ một phiên được arm. Mọi thao tác ghi được ghi thành một dòng JSON vào `audit.log` trong thư mục dữ liệu của Nib. `--lan` là HTTP thường.
+- Tính năng git cần `git` trong PATH; blame và thao tác ghi chỉ hoạt động trong repo bạn đã đánh dấu tin cậy trong app.
+- Menu chuột phải, PATH và "Delete all data" ghi registry và PATH người dùng; hoàn tác được bằng `--uninstall-menu`, `--remove-path`, `--purge`.
+- Kiểm thử chủ yếu tự động kèm ảnh chụp trên một máy (Windows 11 build 26300). Một số hộp thoại và màn hình giao diện sáng chưa được kiểm tay.

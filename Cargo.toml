@@ -1,0 +1,14 @@
+[workspace]
+members = ["crates/nib", "crates/nib-shell", "crates/nib-sqlite", "crates/nib-md", "crates/nib-web"]
+resolver = "2"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
+# The shell handler dll must stay tiny (~200 KB).
+[profile.release.package.nib-shell]
+opt-level = "z"

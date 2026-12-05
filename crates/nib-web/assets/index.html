@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="referrer" content="no-referrer">
+<title>Nib</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<a class="skip" href="#view">Skip to content</a>
+<header class="topbar">
+  <button id="back" class="ib" type="button" aria-label="Go up one level" hidden></button>
+  <div class="brand" id="brand">Nib <span class="ro" id="rotag">read-only</span></div>
+  <div class="grow"></div>
+  <button id="theme" class="ib" type="button" aria-label="Switch colour theme"></button>
+</header>
+<div id="editbar" class="editbar" role="region" aria-label="Editing" hidden></div>
+<nav id="crumbs" class="crumbs" aria-label="Breadcrumb"></nav>
+<main id="view" tabindex="-1"><p class="muted pad">Loading…</p></main>
+<nav id="tabs" class="tabbar" aria-label="Sections"></nav>
+<div id="sheet" class="sheet" hidden>
+  <div class="scrim" id="scrim"></div>
+  <div class="panel" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+    <div class="ph"><h2 id="sheet-title">Details</h2><button id="sheet-close" class="ib" type="button" aria-label="Close"></button></div>
+    <div id="sheet-body" class="pb"></div>
+  </div>
+</div>
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+<script src="/app.js" defer></script>
+</body>
+</html>

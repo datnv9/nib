@@ -1,0 +1,40 @@
+[package]
+name = "nib"
+build = "build.rs"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+gpui-kit = { version = "=0.12.0" }
+arborium = { version = "2.18.2", default-features = false, features = ["lang-rust","lang-javascript","lang-typescript","lang-tsx","lang-json","lang-python","lang-go","lang-c","lang-java","lang-html","lang-css","lang-bash","lang-powershell","lang-php","lang-ruby","lang-lua","lang-yaml","lang-toml","lang-markdown","lang-dockerfile","lang-xml","lang-ini"] }
+memmap2 = "0.9"
+memchr = "2"
+rayon = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+ropey = { version = "1", default-features = false }
+regex = "1"
+ignore = "0.4"
+alacritty_terminal = "0.26.0"
+async-channel = "2"
+raw-window-handle = "0.6.2"
+nib-md = { path = "../nib-md" }
+nib-sqlite = { path = "../nib-sqlite" }
+nib-web = { path = "../nib-web" }
+serde_json = "1"
+
+# Embedded WebView2 for HTML / Mermaid preview (Windows only, loaded lazily at first use; see webview.rs).
+[target.'cfg(windows)'.dependencies]
+wry = "0.58"
+webview2-com = "0.39"
+windows = "0.62"
+
+[features]
+# Optional heavy grammars (+5 to +9.5 MB each); without them these languages use the built-in lexer.
+grammar-sql = ["arborium/lang-sql"]
+grammar-cpp = ["arborium/lang-cpp"]
+grammar-csharp = ["arborium/lang-c-sharp"]
+# Hidden test hooks (--script=..., --goto=..., --selftest-git). Off in release; build with `--features testhooks` for UI/E2E tests.
+testhooks = []
+
+[build-dependencies]
+embed-resource = "3"

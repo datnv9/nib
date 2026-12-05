@@ -1,0 +1,20 @@
+//! nib-web: headless web view (read-only unless started with --allow-edit) + CLI (`nib serve|preview|changes|stop|status`).
+//! See docs/web-remote.md for the contract and README-feature-matrix.md for what is
+//! deliberately not available on the web.
+//!
+//! The GUI app only needs [`cli_main`]. No GUI dependency; works without a desktop session.
+
+mod api;
+mod cli;
+mod edit;
+mod frames;
+mod gitx;
+mod http;
+mod sec;
+mod server;
+mod sys;
+mod ui;
+
+pub use cli::{cli_main, parse_args, parse_duration, Opts};
+pub use edit::Edit;
+pub use server::{start, Config, Running, State};

@@ -1,0 +1,4 @@
+# Statically link the MSVC C runtime so nib.exe / nib-web.exe run on a clean Windows PC
+# without the Visual C++ Redistributable.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
