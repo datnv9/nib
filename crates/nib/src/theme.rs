@@ -21,6 +21,10 @@ pub fn detect_mica() -> bool {
 }
 pub fn mica() -> bool { MICA.load(std::sync::atomic::Ordering::Relaxed) }
 
+static DARK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+/// Syntax colours of the mode last passed to `apply` (readable off the UI thread, e.g. by diff highlighting).
+pub fn syntax_palette() -> Palette { if DARK.load(std::sync::atomic::Ordering::Relaxed) { dark() } else { light() } }
+
 /// gpui only follows the OS theme for the DWM dark flag; make Mica + caption glyphs follow the app theme.
 pub fn set_dwm_dark(w: &Window, dark: bool) {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -152,6 +156,7 @@ pub fn apply(mode: ThemeMode, mut window: Option<&mut Window>, cx: &mut App) {
     Theme::change(mode, window.as_deref_mut(), cx);
     let p = palette(mode);
     let dark = mode.is_dark();
+    DARK.store(dark, std::sync::atomic::Ordering::Relaxed);
     Theme::update(cx, |t| {
         paint(&mut t.colors, &p, dark);
         t.radius = px(RADIUS - 2.0);

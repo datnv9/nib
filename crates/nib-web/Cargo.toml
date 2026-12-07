@@ -16,6 +16,7 @@ path = "src/bin/nib-web.rs"
 [dependencies]
 nib-md = { path = "../nib-md" }
 nib-sqlite = { path = "../nib-sqlite" }
+nib-hl = { path = "../nib-hl" }
 serde_json = "1"
 memchr = "2"
 regex = "1"

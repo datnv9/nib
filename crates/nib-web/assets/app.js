@@ -355,24 +355,18 @@
   }
 
   // ---------- File ----------
-  const COMMENT = { rust: '//', c: '//', cpp: '//', java: '//', javascript: '//', typescript: '//', go: '//', csharp: '//', swift: '//', kotlin: '//', php: '//', json: null,
-    python: '#', shell: '#', bash: '#', sh: '#', yaml: '#', toml: '#', ruby: '#', powershell: '#', perl: '#', makefile: '#', dockerfile: '#', sql: '--', lua: '--', haskell: '--', css: null, html: null, xml: null };
-  const KW = new Set(('fn let mut pub use mod struct enum impl trait match if else for while loop return break continue const static type as in is not and or def class import from function var async await new null nil true false none self this super try catch except finally throw raise yield with where select insert update delete create table package public private protected void int string bool char long double float unsafe move ref dyn extends implements interface switch case default do end then elif begin set').split(' '));
-  const TOK = /(\/\/.*|#.*|--.*)|("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`)|(\b\d[\w.]*\b)|(\b[A-Za-z_]\w*\b)/g;
-  function tokenize(line, lang) {
-    if (!lang || !(lang in COMMENT) || line.length > 1500) return [line];
-    const cm = COMMENT[lang];
-    const out = []; let last = 0; TOK.lastIndex = 0; let m;
-    while ((m = TOK.exec(line))) {
-      let cls = null;
-      if (m[1]) { if (!cm || !m[1].startsWith(cm)) { TOK.lastIndex = m.index + 1; continue; } cls = 't-c'; }
-      else if (m[2]) cls = 't-s'; else if (m[3]) cls = 't-n'; else if (m[4] && KW.has(m[4])) cls = 't-k';
-      if (!cls) continue;
-      if (m.index > last) out.push(line.slice(last, m.index));
-      out.push(h('span', { class: cls, text: m[0] })); last = m.index + m[0].length;
+  // Syntax colours come from the server (crate nib-hl, the same highlighter as the desktop editor): `spans` is a list of
+  // [start, end, class] in UTF-16 offsets of `line`; class -> CSS `t-<class>` (colours in app.css match the desktop).
+  function paint(line, spans) {
+    if (!spans || !spans.length) return [line];
+    const out = []; let last = 0;
+    for (const [a, b, c] of spans) {
+      if (a < last || b <= a || b > line.length) continue;
+      if (a > last) out.push(line.slice(last, a));
+      out.push(h('span', { class: 't-' + c, text: line.slice(a, b) })); last = b;
     }
     if (last < line.length) out.push(line.slice(last));
-    return out.length ? out : [line];
+    return out;
   }
   function deepLink(root, path, n) { return location.origin + location.pathname + HR.file(root, path, { line: n }); }
 
@@ -475,20 +469,19 @@
   }
 
   function codeView(host, root, path, d, want) {
-    const lang = d.language && String(d.language).toLowerCase();
     const code = h('div', { class: 'code' + (pref('wrap', false) ? ' wrap' : ''), role: 'region', 'aria-label': 'File contents' });
     const top = h('div', { class: 'more' }), bottom = h('div', { class: 'more' });
     host.append(top, code, bottom);
     let from = d.from || 1, to = from - 1;
     const total = d.lineCount != null ? d.lineCount : Infinity;
-    function mkRow(txt, n) {
+    function mkRow(txt, n, sp) {
       const b = h('button', { class: 'ln', type: 'button', 'aria-label': 'Copy link to line ' + n, text: String(n),
         onclick: () => { history.replaceState(null, '', HR.file(root, path, { line: n })); mark(n); copyWithFeedback(deepLink(root, path, n), 'Link'); } });
-      return h('div', { class: 'cl', id: 'L' + n }, b, h('span', { class: 'lt' }, tokenize(txt, lang)));
+      return h('div', { class: 'cl', id: 'L' + n }, b, h('span', { class: 'lt' }, paint(txt, sp)));
     }
     function mark(n) { for (const e of code.querySelectorAll('.cl.hl')) e.classList.remove('hl'); const r = code.querySelector('#L' + n); if (r) r.classList.add('hl'); return r; }
-    function addLines(lines, start, atTop) {
-      const rows = lines.map((t, i) => mkRow(t, start + i));
+    function addLines(lines, start, atTop, hl) {
+      const rows = lines.map((t, i) => mkRow(t, start + i, hl && hl[i]));
       if (atTop) code.prepend(...rows); else code.append(...rows);
     }
     function buttons() {
@@ -499,13 +492,13 @@
     }
     async function loadAfter() {
       const r = await api('/api/file', { root, path, from: to + 1, count: 500 });
-      if (r.lines && r.lines.length) { addLines(r.lines, to + 1, false); to += r.lines.length; } else to = total;
+      if (r.lines && r.lines.length) { addLines(r.lines, to + 1, false, r.hl); to += r.lines.length; } else to = total;
       buttons();
     }
     async function loadBefore() {
       const nf = Math.max(1, from - 500);
       const r = await api('/api/file', { root, path, from: nf, count: from - nf });
-      if (r.lines) { addLines(r.lines, nf, true); from = nf; }
+      if (r.lines) { addLines(r.lines, nf, true, r.hl); from = nf; }
       buttons();
     }
     async function goto(n) {
@@ -513,12 +506,12 @@
       if (n < from || n > to) {
         const r = await api('/api/file', { root, path, from: Math.max(1, n - 100), count: 500 });
         code.replaceChildren(); from = r.from || 1; to = from - 1;
-        addLines(r.lines || [], from, false); to = from + (r.lines || []).length - 1; buttons();
+        addLines(r.lines || [], from, false, r.hl); to = from + (r.lines || []).length - 1; buttons();
       }
       const row = mark(n); if (row) row.scrollIntoView({ block: 'center' });
       history.replaceState(null, '', HR.file(root, path, { line: n }));
     }
-    addLines(d.lines || [], from, false); to = from + (d.lines || []).length - 1;
+    addLines(d.lines || [], from, false, d.hl); to = from + (d.lines || []).length - 1;
     if (!(d.lines || []).length) code.append(h('div', { class: 'pad muted', text: 'Empty file.' }));
     if (want) mark(want);
     buttons();
@@ -1059,9 +1052,10 @@
   }
 
   // ---------- Diff rendering ----------
-  function parseDiff(u) {
-    const files = []; let f = null, hk = null, o = 0, n = 0;
+  function parseDiff(u, hl) {
+    const files = []; let f = null, hk = null, o = 0, n = 0; let li = -1;
     for (const raw of String(u || '').split('\n')) {
+      li++; const s = hl ? hl[li] : null;
       if (raw.startsWith('diff --git ') || raw.startsWith('diff --cc ')) {
         const m = /^diff --git a\/(.*) b\/(.*)$/.exec(raw);
         f = { name: m ? m[2] : raw, oldName: m ? m[1] : '', meta: [], hunks: [], add: 0, del: 0 }; files.push(f); hk = null; continue;
@@ -1075,10 +1069,10 @@
       }
       if (!hk) { f.meta.push(raw); continue; }
       const c = raw.charAt(0);
-      if (c === '+') { hk.lines.push({ t: '+', x: raw.slice(1), n: n++ }); f.add++; }
-      else if (c === '-') { hk.lines.push({ t: '-', x: raw.slice(1), o: o++ }); f.del++; }
+      if (c === '+') { hk.lines.push({ t: '+', x: raw.slice(1), n: n++, s }); f.add++; }
+      else if (c === '-') { hk.lines.push({ t: '-', x: raw.slice(1), o: o++, s }); f.del++; }
       else if (c === '\\') hk.lines.push({ t: '\\', x: raw.slice(1) });
-      else if (c === ' ') hk.lines.push({ t: ' ', x: raw.slice(1), o: o++, n: n++ });
+      else if (c === ' ') hk.lines.push({ t: ' ', x: raw.slice(1), o: o++, n: n++, s });
     }
     for (const x of files) if (!x.name) { const p = x.meta.find((l) => l.startsWith('+++ ')); x.name = p ? p.slice(4).replace(/^b\//, '') : 'diff'; }
     return files;
@@ -1134,13 +1128,13 @@
             if (l.t === '\\') { out.push(h('div', { class: 'nl', text: l.x.trim() })); continue; }
             out.push(h('div', { class: 'dr ' + (l.t === '+' ? 'add' : l.t === '-' ? 'del' : '') },
               h('span', { class: 'no', text: l.o != null ? String(l.o) : '' }), h('span', { class: 'no', text: l.n != null ? String(l.n) : '' }),
-              h('span', { class: 'sg', 'aria-label': l.t === '+' ? 'added' : l.t === '-' ? 'removed' : 'unchanged', text: l.t === ' ' ? '' : l.t }), h('span', { class: 'tx', text: l.x })));
+              h('span', { class: 'sg', 'aria-label': l.t === '+' ? 'added' : l.t === '-' ? 'removed' : 'unchanged', text: l.t === ' ' ? '' : l.t }), h('span', { class: 'tx' }, paint(l.x, l.s))));
           }
         } else {
-          const half = (l, side) => l ? h('div', { class: 'half ' + (l.t === '+' ? 'add' : l.t === '-' ? 'del' : '') }, h('span', { class: 'no', text: String(side === 'l' ? l.o : l.n) }), h('span', { class: 'sg', text: l.t === ' ' ? '' : l.t }), h('span', { class: 'tx', text: l.x })) : h('div', { class: 'half empty' });
+          const half = (l, side) => l ? h('div', { class: 'half ' + (l.t === '+' ? 'add' : l.t === '-' ? 'del' : '') }, h('span', { class: 'no', text: String(side === 'l' ? l.o : l.n) }), h('span', { class: 'sg', text: l.t === ' ' ? '' : l.t }), h('span', { class: 'tx' }, paint(l.x, l.s))) : h('div', { class: 'half empty' });
           let i = 0; const ls = hk.lines;
           while (i < ls.length) {
-            if (ls[i].t === ' ') { out.push(h('div', { class: 'sr' }, half(ls[i], 'l'), half({ t: ' ', n: ls[i].n, x: ls[i].x }, 'r'))); i++; continue; }
+            if (ls[i].t === ' ') { out.push(h('div', { class: 'sr' }, half(ls[i], 'l'), half({ t: ' ', n: ls[i].n, x: ls[i].x, s: ls[i].s }, 'r'))); i++; continue; }
             if (ls[i].t === '\\') { i++; continue; }
             const dels = [], adds = [];
             while (i < ls.length && ls[i].t === '-') dels.push(ls[i++]);
@@ -1165,8 +1159,8 @@
       h('button', { class: 'btn sm', type: 'button', 'aria-label': 'Larger font', onclick: fs(1) }, 'A+'), extra);
   }
   function statEl(a, d) { return h('span', { class: 'stat' }, h('span', { class: 'a', text: '+' + a }), ' ', h('span', { class: 'd', text: '−' + d })); }
-  function filesBlock(unified) {
-    const files = parseDiff(unified); const wrap = h('div');
+  function filesBlock(unified, hl) {
+    const files = parseDiff(unified, hl); const wrap = h('div');
     if (!files.length) return h('p', { class: 'note', text: 'No differences.' });
     for (const f of files) {
       const body = h('div', { class: 'fb' }, mkDiff(f));
@@ -1189,7 +1183,7 @@
     const node = h('div', null, h('h1', { text: path.split('/').pop() || 'Diff' }),
       h('p', { class: 'note' }, (commit ? 'Commit ' + commit.slice(0, 8) + ' · ' : staged ? 'Staged · ' : 'Working tree · '), statEl(d.additions || 0, d.deletions || 0)),
       h('div', { class: 'bar' }, h('a', { class: 'btn', href: HR.file(root, path) }, icon('file'), 'Open file'), h('a', { class: 'btn', href: HR.log(root, path) }, icon('clock'), 'History')),
-      diffControls(sel), diffNotes(d), filesBlock(d.unified));
+      diffControls(sel), diffNotes(d), filesBlock(d.unified, d.hl));
     return { node, crumbs: [{ label: 'Changes', href: HR.changes(root) }, { label: path || 'Diff' }], title: 'Diff ' + path };
   }
 
@@ -1237,7 +1231,7 @@
           try {
             const r = await api('/api/diff', { root, path: it.path, staged: it.staged ? 1 : 0, context: 3 });
             stat.replaceChildren(statEl(r.additions || 0, r.deletions || 0));
-            const files = parseDiff(r.unified);
+            const files = parseDiff(r.unified, r.hl);
             const dctx = editOn() && r.hunkHashes ? { root, path: it.path, staged: !!it.staged, hashes: r.hunkHashes, fileHash: r.fileHash } : null;
             diffBox.replaceChildren(h('div', { class: 'meta', hidden: it.old ? null : true, text: it.old ? 'renamed from ' + it.old : '' }), diffNotes(r), h('div', null, files.length ? files.map((f) => mkDiff(f, files.length === 1 ? dctx : null)) : h('p', { class: 'pad muted', text: r.binary ? '' : 'No differences.' })), nav);
             applyCodePrefs();
@@ -1298,7 +1292,7 @@
     const fullBtn = h('button', { class: 'btn', type: 'button' }, 'Show full diff');
     fullBtn.addEventListener('click', async () => {
       fullBtn.disabled = true; full.replaceChildren(h('p', { class: 'muted', text: 'Loading…' }));
-      try { const r = await api('/api/diff', { root, commit: hash, context: 3 }); full.replaceChildren(diffControls(null), diffNotes(r), filesBlock(r.unified)); applyCodePrefs(); }
+      try { const r = await api('/api/diff', { root, commit: hash, context: 3 }); full.replaceChildren(diffControls(null), diffNotes(r), filesBlock(r.unified, r.hl)); applyCodePrefs(); }
       catch (e) { full.replaceChildren(errorCard(e)); fullBtn.disabled = false; }
     });
     const node = h('div', null, h('h1', { text: 'Commit ' + (d.hash || hash).slice(0, 10) }),
@@ -1363,7 +1357,7 @@
     if (a.p && b.p) {
       try {
         const d = await api('/api/compare', { rootA: a.r, pathA: a.p, rootB: b.r, pathB: b.p });
-        out.append(h('p', { class: 'note' }, 'Result: ', statEl(d.additions || 0, d.deletions || 0)), diffControls(null), diffNotes(d), d.unified ? filesBlock(d.unified) : h('p', { class: 'note', text: 'Files are identical.' }));
+        out.append(h('p', { class: 'note' }, 'Result: ', statEl(d.additions || 0, d.deletions || 0)), diffControls(null), diffNotes(d), d.unified ? filesBlock(d.unified, d.hl) : h('p', { class: 'note', text: 'Files are identical.' }));
       } catch (e) { out.append(errorCard(e)); }
     }
     return { node: h('div', null, h('h1', { text: 'Compare two files' }), form, out), crumbs: [{ label: 'Home', href: HR.home() }, { label: 'Compare' }], title: 'Compare' };

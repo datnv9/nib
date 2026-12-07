@@ -2,7 +2,6 @@
 //! Runs `git diff --no-index` through the hardened `patch::git_exec` (timeout, output cap, hermetic config).
 use super::*;
 use std::path::Path;
-use gpui_kit::component::diff::{DiffMode, DiffState};
 
 use crate::git::{self, Content, Kind};
 use crate::patch;
@@ -61,7 +60,7 @@ impl Nib {
     pub(crate) fn compare_files(&mut self, a: PathBuf, b: PathBuf, cx: &mut Context<Self>) {
         let msg = format!("{} \u{2194} {}", a.display(), b.display());
         if let Some(i) = self.tabs.iter().position(|t| t.path == a && t.diff.as_ref().is_some_and(|d| d.commit.as_deref() == Some(CMP_TAG) && d.msg == msg)) { self.activate(i, cx); return; }
-        let state = cx.new(|cx| DiffState::new([], cx).with_mode(DiffMode::Split));
+        let state = review::new_state(&a, cx);
         let subs = vec![cx.observe(&state, |_, _, cx| cx.notify())];
         let name = title(&a, &b);
         let d = review::DiffTab { repo: std::env::temp_dir(), path: name.clone(), kind: Kind::Conflict, state, fp: None, sel: None, split: true, notice: Some("Comparing...".into()), msg: msg.clone(), last: None, confirm: None, merge: None, commit: Some(CMP_TAG.into()), _subs: subs };

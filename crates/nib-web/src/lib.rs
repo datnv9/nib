@@ -13,6 +13,7 @@ mod http;
 mod sec;
 mod server;
 mod sys;
+mod synhl;
 mod ui;
 
 pub use cli::{cli_main, parse_args, parse_duration, Opts};

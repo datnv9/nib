@@ -39,6 +39,7 @@ use gpui_kit::*;
 use input::LineInput;
 use search::{Hit, Opts};
 use review::DiffTab;
+use hl::KColor as _;
 use theme::{palette, Palette, RADIUS};
 use treeops::{EditKind, TEdit, TMenu};
 
@@ -1311,6 +1312,7 @@ This can take a few seconds.")));
         self.theme_touched = true;
         self.mode = if pref.unwrap_or_else(|| Self::system_dark(window)) { ThemeMode::Dark } else { ThemeMode::Light };
         theme::apply(self.mode, Some(window), cx);
+        self.refresh_diff_syntax(cx);
         cx.notify();
     }
 
@@ -2228,6 +2230,7 @@ fn main() {
                     if t.pref.is_none() {
                         t.mode = if Nib::system_dark(w) { ThemeMode::Dark } else { ThemeMode::Light };
                         theme::apply(t.mode, Some(w), cx);
+                        t.refresh_diff_syntax(cx);
                         cx.notify();
                     }
                 });

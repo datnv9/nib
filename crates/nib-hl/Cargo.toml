@@ -1,0 +1,16 @@
+[package]
+license = "MIT"
+name = "nib-hl"
+version = "0.1.0"
+edition = "2021"
+
+# Syntax highlighting shared by the desktop editor (crates/nib) and the web view (crates/nib-web).
+[dependencies]
+arborium = { version = "2.18.2", default-features = false, features = ["lang-rust","lang-javascript","lang-typescript","lang-tsx","lang-json","lang-python","lang-go","lang-c","lang-java","lang-html","lang-css","lang-bash","lang-powershell","lang-php","lang-ruby","lang-lua","lang-yaml","lang-toml","lang-markdown","lang-dockerfile","lang-xml","lang-ini"] }
+memchr = "2"
+
+[features]
+# Optional heavy grammars (+5 to +9.5 MB each); without them these languages use the built-in lexer.
+grammar-sql = ["arborium/lang-sql"]
+grammar-cpp = ["arborium/lang-cpp"]
+grammar-csharp = ["arborium/lang-c-sharp"]

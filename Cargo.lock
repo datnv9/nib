@@ -5174,7 +5174,6 @@ name = "nib"
 version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
- "arborium",
  "async-channel",
  "chrono",
  "embed-resource",
@@ -5182,6 +5181,7 @@ dependencies = [
  "ignore",
  "memchr",
  "memmap2",
+ "nib-hl",
  "nib-md",
  "nib-sqlite",
  "nib-web",
@@ -5193,6 +5193,14 @@ dependencies = [
  "webview2-com",
  "windows 0.62.2",
  "wry",
+]
+
+[[package]]
+name = "nib-hl"
+version = "0.1.0"
+dependencies = [
+ "arborium",
+ "memchr",
 ]
 
 [[package]]
@@ -5226,6 +5234,7 @@ version = "0.1.0"
 dependencies = [
  "ignore",
  "memchr",
+ "nib-hl",
  "nib-md",
  "nib-sqlite",
  "regex",

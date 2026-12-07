@@ -4,6 +4,8 @@ use gpui_kit::component::diff::{Diff, DiffEvent, DiffFile, DiffMode, DiffSide, D
 
 use crate::git::{self, Change, Content, Kind};
 use crate::patch::{self, Action};
+use std::path::Path;
+use crate::hl::KColor as _;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Confirm { Reject, Discard }
@@ -30,6 +32,23 @@ pub struct DiffTab {
     /// Read-only view of one file in a commit (opened from blame); kind is Conflict so no stage/reject buttons show.
     pub commit: Option<String>,
     pub _subs: Vec<Subscription>,
+}
+
+/// Syntax highlighter for a diff of `path`, using Nib's own grammars and VS Code colours of the current theme.
+pub(crate) fn syntax_for(path: &Path) -> impl Fn(&str, &str) -> Vec<(std::ops::Range<usize>, HighlightStyle)> + Send + Sync + 'static {
+    let lang = crate::hl::detect(path);
+    move |_, text| {
+        let p = theme::syntax_palette();
+        crate::hl::highlight_block(lang, text).into_iter()
+            .filter_map(|(r, k)| k.color(&p).map(|c| (r, HighlightStyle { color: Some(c), ..Default::default() })))
+            .collect()
+    }
+}
+
+/// New split diff state highlighted as `path`.
+pub(crate) fn new_state(path: &Path, cx: &mut App) -> Entity<DiffState> {
+    let f = syntax_for(path);
+    cx.new(|cx| DiffState::new([], cx).with_mode(DiffMode::Split).with_syntax_highlighter(f))
 }
 
 /// (Re)load a diff tab from git; leaves the view untouched when the content did not change.
@@ -175,7 +194,7 @@ impl Nib {
         if self.git_trust != Some(true) { return; }
         self.sel_change = Some((path.clone(), kind));
         if let Some(i) = self.tabs.iter().position(|t| t.diff.as_ref().is_some_and(|d| d.path == path && d.kind == kind && d.commit.is_none())) { self.activate(i, cx); return; }
-        let state = cx.new(|cx| DiffState::new([], cx).with_mode(DiffMode::Split));
+        let state = new_state(&repo.join(&path), cx);
         let subs = vec![
             cx.observe(&state, |_, _, cx| cx.notify()),
             cx.subscribe(&state, |this, st, ev: &DiffEvent, cx| {
@@ -210,7 +229,7 @@ impl Nib {
         if self.git_trust != Some(true) { return; }
         let short = hash[..hash.len().min(7)].to_string();
         if let Some(i) = self.tabs.iter().position(|t| t.diff.as_ref().is_some_and(|d| d.commit.as_deref() == Some(hash.as_str()) && d.path == file)) { self.activate(i, cx); return; }
-        let state = cx.new(|cx| DiffState::new([], cx).with_mode(DiffMode::Split));
+        let state = new_state(&repo.join(&file), cx);
         let subs = vec![cx.observe(&state, |_, _, cx| cx.notify())];
         let msg = if summary.is_empty() { format!("Commit {short}") } else { format!("Commit {short}: {summary}") };
         let d = DiffTab { repo: repo.clone(), path: file.clone(), kind: Kind::Conflict, state, fp: None, sel: None, split: true, notice: Some("Loading...".into()), msg, last: None, confirm: None, merge: None, commit: Some(hash.clone()), _subs: subs };
@@ -354,6 +373,13 @@ impl Nib {
         })).size_full().track_scroll(&self.changes_scroll);
         let err = self.git_op_err.clone().map(|e| div().px_3().py_1().text_xs().text_color(p.warn).child(e));
         v_flex().size_full().children(err).child(div().relative().flex_1().min_h_0().child(list).child(Scrollbar::vertical(&self.changes_scroll)))
+    }
+
+    /// Re-colour every diff tab after a theme switch (highlight styles are prepared once per theme).
+    pub(crate) fn refresh_diff_syntax(&mut self, cx: &mut Context<Self>) {
+        for t in &self.tabs {
+            if let Some(d) = t.diff.as_ref() { let f = syntax_for(&t.path); d.state.update(cx, |s, cx| s.set_syntax_highlighter(f, cx)); }
+        }
     }
 
     pub fn diff_view(&self, i: usize, p: Palette, cx: &mut Context<Self>) -> Div {

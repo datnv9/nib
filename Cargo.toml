@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/nib", "crates/nib-shell", "crates/nib-sqlite", "crates/nib-md", "crates/nib-web"]
+members = ["crates/nib", "crates/nib-shell", "crates/nib-sqlite", "crates/nib-md", "crates/nib-web", "crates/nib-hl"]
 resolver = "2"
 
 [profile.release]

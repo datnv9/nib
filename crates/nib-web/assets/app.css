@@ -1,7 +1,7 @@
 :root{
   --bg:#fff;--fg:#1f2328;--muted:#59636e;--bd:#d1d9e0;--sf:#f6f8fa;--sf2:#eaeef2;--ac:#0969da;--acfg:#fff;
   --addbg:#dafbe1;--addfg:#116329;--delbg:#ffebe9;--delfg:#a40e26;--hunk:#ddf4ff;--warn:#9a6700;--hl:#fff8c5;
-  --tok-c:#59636e;--tok-s:#0a3069;--tok-n:#0550ae;--tok-k:#cf222e;
+  --tok-c:#008000;--tok-s:#a31515;--tok-n:#098658;--tok-k:#0000ff;--tok-ctl:#af00db;--tok-f:#795e26;--tok-ty:#267f99;--tok-v:#001080;--tok-cn:#0070c1;--tok-e:#ee0000;--tok-re:#811f3f;--tok-sel:#800000;--tok-err:#cd3131;--tok-warn:#bf8803;--tok-info:#1a85ff;
   --code-fs:13px;--tabh:56px;--topbh:52px;
   --sat:env(safe-area-inset-top,0px);--sab:env(safe-area-inset-bottom,0px);--sal:env(safe-area-inset-left,0px);--sar:env(safe-area-inset-right,0px);
   color-scheme:light;
@@ -9,11 +9,11 @@
 @media (prefers-color-scheme:dark){:root:not([data-theme=light]){
   --bg:#0d1117;--fg:#e6edf3;--muted:#9198a1;--bd:#30363d;--sf:#161b22;--sf2:#21262d;--ac:#4493f8;--acfg:#0d1117;
   --addbg:#12261e;--addfg:#7ee787;--delbg:#2d1618;--delfg:#ff9492;--hunk:#121d2f;--warn:#d29922;--hl:#3b2e00;
-  --tok-c:#9198a1;--tok-s:#a5d6ff;--tok-n:#79c0ff;--tok-k:#ff7b72;color-scheme:dark}}
+  --tok-c:#6a9955;--tok-s:#ce9178;--tok-n:#b5cea8;--tok-k:#569cd6;--tok-ctl:#c586c0;--tok-f:#dcdcaa;--tok-ty:#4ec9b0;--tok-v:#9cdcfe;--tok-cn:#4fc1ff;--tok-e:#d7ba7d;--tok-re:#d16969;--tok-sel:#d7ba7d;--tok-err:#f14c4c;--tok-warn:#cca700;--tok-info:#3794ff;color-scheme:dark}}
 :root[data-theme=dark]{
   --bg:#0d1117;--fg:#e6edf3;--muted:#9198a1;--bd:#30363d;--sf:#161b22;--sf2:#21262d;--ac:#4493f8;--acfg:#0d1117;
   --addbg:#12261e;--addfg:#7ee787;--delbg:#2d1618;--delfg:#ff9492;--hunk:#121d2f;--warn:#d29922;--hl:#3b2e00;
-  --tok-c:#9198a1;--tok-s:#a5d6ff;--tok-n:#79c0ff;--tok-k:#ff7b72;color-scheme:dark}
+  --tok-c:#6a9955;--tok-s:#ce9178;--tok-n:#b5cea8;--tok-k:#569cd6;--tok-ctl:#c586c0;--tok-f:#dcdcaa;--tok-ty:#4ec9b0;--tok-v:#9cdcfe;--tok-cn:#4fc1ff;--tok-e:#d7ba7d;--tok-re:#d16969;--tok-sel:#d7ba7d;--tok-err:#f14c4c;--tok-warn:#cca700;--tok-info:#3794ff;color-scheme:dark}
 .fs-1{--code-fs:11px}.fs-2{--code-fs:12px}.fs-3{--code-fs:13px}.fs-4{--code-fs:15px}.fs-5{--code-fs:17px}
 *{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%}
@@ -86,7 +86,10 @@ a.row:hover{background:var(--sf)}
 .ln{flex:none;width:5.2ch;min-height:1.5em;text-align:right;padding:0 8px 0 4px;border:0;background:var(--sf);color:var(--muted);font:inherit;cursor:pointer;position:sticky;left:0;border-right:1px solid var(--bd);user-select:none}
 .ln:hover{color:var(--ac)}
 .lt{white-space:pre;padding:0 10px;flex:1;tab-size:4}
-.t-c{color:var(--tok-c);font-style:italic}.t-s{color:var(--tok-s)}.t-n{color:var(--tok-n)}.t-k{color:var(--tok-k)}
+/* syntax classes from nib-hl K::css (same classes and colours as the desktop editor) */
+.t-c{color:var(--tok-c)}.t-s{color:var(--tok-s)}.t-n{color:var(--tok-n)}.t-k{color:var(--tok-k)}.t-ctl{color:var(--tok-ctl)}
+.t-f{color:var(--tok-f)}.t-ty{color:var(--tok-ty)}.t-v{color:var(--tok-v)}.t-cn{color:var(--tok-cn)}.t-e{color:var(--tok-e)}.t-re{color:var(--tok-re)}
+.t-sel{color:var(--tok-sel)}.t-err{color:var(--tok-err)}.t-warn{color:var(--tok-warn)}.t-info{color:var(--tok-info)}.t-dim{color:var(--muted)}
 .more{display:flex;justify-content:center;padding:10px}
 
 /* markdown preview */

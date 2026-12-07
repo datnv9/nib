@@ -493,8 +493,18 @@ pub fn file(st: &State, req: &Request) -> R {
     let from = num(req, "from", 1, 1, usize::MAX / 2);
     let count = num(req, "count", 500, 1, PAGE_MAX_LINES);
     let eol_sample: Vec<u8>;
+    // whole decoded text for highlighting with full-file context (same limit as the desktop tree-sitter path)
+    let mut whole: Option<String> = None;
     let (raw_lines, total) = match dec {
         Decoded::Utf8 { skip } => {
+            if size <= nib_hl::TS_LIMIT as u64 {
+                if let Ok((mut g, _)) = sec::open_file(root, rel, st.allow_secrets) {
+                    let mut all = Vec::new();
+                    if (&mut g).take(nib_hl::TS_LIMIT as u64 + 1).read_to_end(&mut all).is_ok() && all.len() <= nib_hl::TS_LIMIT {
+                        whole = Some(String::from_utf8_lossy(&all[(skip as usize).min(all.len())..]).into_owned());
+                    }
+                }
+            }
             eol_sample = head.clone();
             f.seek(SeekFrom::Start(skip)).map_err(|_| ApiErr::new(500, "seek failed"))?;
             scan_lines(f, from, count)
@@ -529,6 +539,7 @@ pub fn file(st: &State, req: &Request) -> R {
     v["language"] = json!(language_of(&name, &ext));
     v["lineCount"] = json!(total);
     v["from"] = json!(from);
+    v["hl"] = crate::synhl::page(&name, whole.as_deref(), from - 1, &lines);
     v["lines"] = json!(lines);
     v["truncated"] = json!(truncated);
     v["eol"] = json!(eol_of(&eol_sample));
@@ -889,7 +900,8 @@ fn diff_value(raw: Vec<u8>, truncated: bool, allow: bool) -> Value {
     let raw = gitx::cut_at_line(raw, DIFF_CAP);
     let text = gitx::filter_diff(&String::from_utf8_lossy(&raw), allow);
     let (a, d, bin) = gitx::diff_stats(&text);
-    json!({ "unified": text, "binary": bin, "truncated": was_cut, "additions": a, "deletions": d })
+    let hl = crate::synhl::diff(&text);
+    json!({ "unified": text, "binary": bin, "truncated": was_cut, "additions": a, "deletions": d, "hl": hl })
 }
 
 fn diff_response(raw: Vec<u8>, truncated: bool, allow: bool) -> R {
@@ -1099,7 +1111,8 @@ pub fn compare(st: &State, req: &Request) -> R {
         None if bin => format!("Binary files a/{na} and b/{nb} differ\n"),
         None => String::new(),
     };
-    ok(json!({ "unified": unified, "binary": bin, "truncated": over, "additions": adds, "deletions": dels }))
+    let hl = crate::synhl::diff(&unified);
+    ok(json!({ "unified": unified, "binary": bin, "truncated": over, "additions": adds, "deletions": dels, "hl": hl }))
 }
 
 // ---------------------------------------------------------------- search
