@@ -7,70 +7,8 @@ use crate::patch;
 
 const ROW_H: f32 = 24.0;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Choice { Unresolved, Ours, Theirs, Both, Base }
-
-impl Choice {
-    fn label(self) -> &'static str {
-        match self { Choice::Unresolved => "Unresolved", Choice::Ours => "Ours", Choice::Theirs => "Theirs", Choice::Both => "Both", Choice::Base => "Base" }
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct Conflict { pub ours: Vec<String>, pub base: Vec<String>, pub theirs: Vec<String>, pub choice: Choice }
-impl Conflict {
-    fn result(&self) -> Vec<String> {
-        match self.choice {
-            Choice::Unresolved => vec![],
-            Choice::Ours => self.ours.clone(),
-            Choice::Theirs => self.theirs.clone(),
-            Choice::Both => self.ours.iter().chain(self.theirs.iter()).cloned().collect(),
-            Choice::Base => self.base.clone(),
-        }
-    }
-}
-#[derive(Clone, Debug)]
-pub enum Seg { Common(Vec<String>), Conflict(Conflict) }
-
-/// Marker width passed to merge-file (`--marker-size`): wide enough that markdown underlines are not mistaken for markers.
-const MARK: usize = 11;
-
-/// Data lines keep their own terminator (`\n`, `\r\n`, or none on the last line); `disp` strips it for display.
-fn disp(l: &str) -> String {
-    let l = l.strip_suffix('\n').unwrap_or(l);
-    l.strip_suffix('\r').unwrap_or(l).to_string()
-}
-
-/// Parses `git merge-file --diff3` output (strict state machine, exact markers with our labels).
-pub fn parse(text: &str) -> Vec<Seg> {
-    let mut segs = vec![];
-    let mut common: Vec<String> = vec![];
-    let empty = || Conflict { ours: vec![], base: vec![], theirs: vec![], choice: Choice::Unresolved };
-    let (open, base_m, mid, close) = (format!("{} ours", "<".repeat(MARK)), format!("{} base", "|".repeat(MARK)), "=".repeat(MARK), format!("{} theirs", ">".repeat(MARK)));
-    let (mut part, mut c) = (0u8, empty());
-    for line in text.split_inclusive('\n') {
-        let l = line.strip_suffix('\n').unwrap_or(line);
-        let l = l.strip_suffix('\r').unwrap_or(l);
-        match part {
-            0 if l == open => {
-                if !common.is_empty() { segs.push(Seg::Common(std::mem::take(&mut common))); }
-                part = 1;
-                c = empty();
-            }
-            0 => common.push(line.to_string()),
-            1 if l == base_m => part = 2,
-            2 if l == mid => part = 3,
-            3 if l == close => { segs.push(Seg::Conflict(c.clone())); part = 0; }
-            1 => c.ours.push(line.to_string()),
-            2 => c.base.push(line.to_string()),
-            _ => c.theirs.push(line.to_string()),
-        }
-    }
-    if !common.is_empty() { segs.push(Seg::Common(common)); }
-    segs
-}
-
-const EMPTY_BLOB: &str = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
+// The conflict model (parse / choices / result text) is shared with the web conflict view: one parser, one result.
+pub use nib_web::merge3::{disp, parse, Choice, Seg, EMPTY_BLOB};
 
 /// ours/base/theirs straight from index stages 2/1/3 via `merge-file --object-id` (no temp files, bytes never decoded
 /// by git helpers). Refuses binary / failed merges and non-UTF-8 text.
@@ -79,8 +17,8 @@ fn load_segs(repo: &std::path::Path, path: &str) -> Result<(Vec<Seg>, bool), Str
     patch::git(repo, &["rev-parse", "--verify", "-q", &ours], None).map_err(|_| "No 'ours' version (deleted on one side): resolve with git".to_string())?;
     patch::git(repo, &["rev-parse", "--verify", "-q", &theirs], None).map_err(|_| "No 'theirs' version (deleted on one side): resolve with git".to_string())?;
     let base = if patch::git(repo, &["rev-parse", "--verify", "-q", &base], None).is_ok() { base } else { EMPTY_BLOB.to_string() };
-    let size = MARK.to_string();
-    let args = ["merge-file", "-p", "--diff3", "--object-id", "--marker-size", &size, "-L", "ours", "-L", "base", "-L", "theirs", &ours, &base, &theirs];
+    let args = nib_web::merge3::merge_file_args(&ours, &base, &theirs);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let out = merge_file(repo, &args)?;
     let text = String::from_utf8(out).map_err(|_| "The file is not valid UTF-8 text: resolve it with git or an external merge tool".to_string())?;
     let crlf = text.contains("\r\n");
@@ -130,8 +68,8 @@ impl MergeState {
         Ok(m)
     }
 
-    fn total(&self) -> usize { self.segs.iter().filter(|s| matches!(s, Seg::Conflict(_))).count() }
-    fn unresolved(&self) -> usize { self.segs.iter().filter(|s| matches!(s, Seg::Conflict(c) if c.choice == Choice::Unresolved)).count() }
+    fn total(&self) -> usize { nib_web::merge3::counts(&self.segs).0 }
+    fn unresolved(&self) -> usize { nib_web::merge3::counts(&self.segs).1 }
 
     fn rebuild(&mut self) {
         let (mut rows, mut conflict_rows) = (vec![], vec![]);
@@ -188,20 +126,7 @@ impl MergeState {
     }
 
     /// Result text: every line keeps its own ending; a missing ending is added only between lines (never after the last).
-    fn text(&self) -> String {
-        let eol = if self.crlf { "\r\n" } else { "\n" };
-        let mut all: Vec<String> = vec![];
-        for s in &self.segs {
-            match s { Seg::Common(ls) => all.extend(ls.iter().cloned()), Seg::Conflict(c) => all.extend(c.result()) }
-        }
-        let n = all.len();
-        let mut out = String::new();
-        for (i, l) in all.iter().enumerate() {
-            out.push_str(l);
-            if i + 1 < n && !l.ends_with('\n') { out.push_str(eol); }
-        }
-        out
-    }
+    fn text(&self) -> String { nib_web::merge3::text(&self.segs, self.crlf) }
 }
 
 fn merge_of(this: &mut Nib, i: usize) -> Option<&mut MergeState> {
@@ -239,8 +164,7 @@ impl Nib {
         let Some(d) = self.tabs.get(i).and_then(|t| t.diff.as_ref()) else { return };
         let (repo, path) = (d.repo.clone(), d.path.clone());
         let bytes = match std::fs::read(repo.join(&path)) { Ok(b) => b, Err(e) => { self.merge_msg(i, format!("Cannot read the file: {e}")); cx.notify(); return; } };
-        let marker = |l: &[u8]| { let l = l.strip_suffix(b"\r").unwrap_or(l); l.starts_with(b"<<<<<<< ") || l.starts_with(b">>>>>>> ") || l == b"<<<<<<<" || l == b">>>>>>>" };
-        if bytes.split(|&b| b == b'\n').any(marker) {
+        if nib_web::merge3::has_markers(&bytes) {
             self.merge_msg(i, "The file still contains conflict markers; choose a side or edit it first".into());
             cx.notify();
             return;

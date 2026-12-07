@@ -10,6 +10,7 @@ mod edit;
 mod frames;
 mod gitx;
 mod http;
+pub mod merge3;
 mod sec;
 mod server;
 mod sys;
