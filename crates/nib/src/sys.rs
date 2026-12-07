@@ -51,13 +51,15 @@ pub fn data_dir() -> PathBuf {
 pub struct Settings {
     pub dark: Option<bool>, pub w: f32, pub h: f32, pub sidebar: f32, pub cols: u8, pub blame_inline: bool, pub blame_gutter: bool,
     pub search_include: String, pub search_exclude: String, pub search_use_ignore: bool,
+    /// Diff tabs show the whole file (true) or only the changes with expandable gaps.
+    pub diff_full: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
             dark: None, w: 1200.0, h: 760.0, sidebar: 300.0, cols: 0, blame_inline: true, blame_gutter: false,
-            search_include: String::new(), search_exclude: crate::search::DEFAULT_EXCLUDE.to_string(), search_use_ignore: true,
+            search_include: String::new(), search_exclude: crate::search::DEFAULT_EXCLUDE.to_string(), search_use_ignore: true, diff_full: false,
         }
     }
 }
@@ -88,6 +90,7 @@ impl Settings {
                 "search_include" => s.search_include = clean_line(v),
                 "search_exclude" => s.search_exclude = clean_line(v),
                 "search_use_ignore" => s.search_use_ignore = v != "0",
+                "diff_full" => s.diff_full = v == "1",
                 "columns" => s.cols = v.split(',').fold(0u8, |a, n| a | match n.trim() { "size" => 1, "modified" => 2, "created" => 4, "type" => 8, _ => 0 }),
                 _ => {}
             }
@@ -104,6 +107,7 @@ impl Settings {
         t += &format!("columns={}\n", names.join(","));
         t += &format!("blame_inline={}\nblame_gutter={}\n", self.blame_inline as u8, self.blame_gutter as u8);
         t += &format!("search_include={}\nsearch_exclude={}\nsearch_use_ignore={}\n", clean_line(&self.search_include), clean_line(&self.search_exclude), self.search_use_ignore as u8);
+        t += &format!("diff_full={}\n", self.diff_full as u8);
         t
     }
 

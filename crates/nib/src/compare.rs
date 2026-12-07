@@ -12,8 +12,8 @@ pub const MAX_CMP: u64 = 8 * 1024 * 1024;
 pub const CMP_TAG: &str = "compare";
 
 /// Arguments of the compare run (after the `-C <dir>` that `git_exec` adds). Paths come after `--`, so a name like `-x` is a file.
-pub fn noindex_args<'a>(a: &'a str, b: &'a str) -> Vec<&'a str> {
-    vec!["diff", "--no-index", "--no-ext-diff", "--no-textconv", "--no-color", "-U3", "--", a, b]
+pub fn noindex_args<'a>(ctx: &'a str, a: &'a str, b: &'a str) -> Vec<&'a str> {
+    vec!["diff", "--no-index", "--no-ext-diff", "--no-textconv", "--no-color", ctx, "--", a, b]
 }
 
 /// Exit code 0 = identical, 1 = differences, anything else (2+, killed) = error.
@@ -48,10 +48,15 @@ pub fn run(a: &Path, b: &Path) -> Content {
     let (sa, sb) = (a.to_string_lossy().into_owned(), b.to_string_lossy().into_owned());
     // run from the temp dir: no repository (and no repo config) is involved whatever the paths are
     let cwd = std::env::temp_dir();
-    match patch::git_exec(&cwd, &noindex_args(&sa, &sb), None, std::time::Duration::from_secs(60), git::MAX_DIFF_BYTES + 1, true) {
+    // whole files as context (the view can show everything); 3 lines when that output is too large
+    let go = |ctx: &str| match patch::git_exec(&cwd, &noindex_args(ctx, &sa, &sb), None, std::time::Duration::from_secs(60), git::MAX_DIFF_BYTES + 1, true) {
         Ok((code, out, err)) => interpret(code, out, &err),
         Err(e) if e == "git output too large" => Content::Notice("Diff too large to show".into()),
         Err(e) => Content::Notice(e),
+    };
+    match go(git::FULL_CTX) {
+        Content::Notice(n) if n.starts_with("Diff too large") => go("-U3"),
+        c => c,
     }
 }
 
@@ -60,7 +65,7 @@ impl Nib {
     pub(crate) fn compare_files(&mut self, a: PathBuf, b: PathBuf, cx: &mut Context<Self>) {
         let msg = format!("{} \u{2194} {}", a.display(), b.display());
         if let Some(i) = self.tabs.iter().position(|t| t.path == a && t.diff.as_ref().is_some_and(|d| d.commit.as_deref() == Some(CMP_TAG) && d.msg == msg)) { self.activate(i, cx); return; }
-        let state = review::new_state(&a, cx);
+        let state = review::new_state(&a, self.diff_full, cx);
         let subs = vec![cx.observe(&state, |_, _, cx| cx.notify())];
         let name = title(&a, &b);
         let d = review::DiffTab { repo: std::env::temp_dir(), path: name.clone(), kind: Kind::Conflict, state, fp: None, sel: None, split: true, notice: Some("Comparing...".into()), msg: msg.clone(), last: None, confirm: None, merge: None, commit: Some(CMP_TAG.into()), _subs: subs };
@@ -115,7 +120,7 @@ mod tests {
 
     #[test]
     fn args_put_paths_after_double_dash() {
-        let a = noindex_args("-x", "b.txt");
+        let a = noindex_args("-U3", "-x", "b.txt");
         let dd = a.iter().position(|s| *s == "--").unwrap();
         assert_eq!(&a[dd + 1..], &["-x", "b.txt"]);
         assert!(a.contains(&"--no-index") && a.contains(&"--no-ext-diff") && a.contains(&"--no-textconv") && a.contains(&"--no-color") && a.contains(&"-U3"));

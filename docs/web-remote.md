@@ -4,7 +4,7 @@
 
 ## What it shows
 
-Kept: file tree with git status badges, text view with paging, encodings and line deep links, Markdown, HTML (sanitised, scripts off unless confirmed), images and SVG (sandboxed), SQLite browse and read-only query, search (literal or regex, .gitignore aware), git changes, diff, log and commit view, compare two files, Mermaid diagrams.
+Kept: file tree with git status badges, text view with paging, encodings and line deep links, Markdown, HTML (sanitised, scripts off unless confirmed), images and SVG (sandboxed), SQLite browse and read-only query, search (literal or regex, .gitignore aware), git changes (each with Full file and Show in Files), diff (context lines or the full file), log and commit view, compare two files, Mermaid diagrams.
 
 Off on the web: terminal, rename/delete/new, install and settings, reveal in explorer, open-with. Editing, saving and git writes (stage, discard, commit, resolve conflicts) exist only in write mode (see Edit mode below).
 

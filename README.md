@@ -45,7 +45,7 @@ File tree
 - Context menu: Open, Open to the Side, Reveal in File Explorer, Select for Compare / Compare with Selected, Copy Path, Copy Relative Path, Rename (F2), Delete (to the Recycle Bin), New File, New Folder, Find in Folder, Open in Integrated Terminal.
 
 Git change review
-- Changes list in the sidebar; split or unified diff per file.
+- Changes list in the sidebar; split or unified diff per file, showing the changes (gaps expand on click) or the full file. Right-click an entry: open changes or file, Reveal in Files (switches to the file tree with the folders opened), stage, discard.
 - Stage / unstage / reject a selection of lines, stage all / unstage all, discard a file (with confirmation).
 - 3-way merge view (ours | result | theirs) for conflicts.
 - Blame like GitLens: inline blame on the current line, optional blame gutter, hover card with commit details. Runs off the UI thread, only in repositories you have trusted.
@@ -107,7 +107,7 @@ The toolchain is pinned in `rust-toolchain.toml`. Output: `target\release\nib.ex
 ## Review workflow
 
 1. Let the agent finish. Open the project in Nib (right-click the folder, or `nib .`).
-2. Switch the sidebar to Changes. Click a file to open its diff.
+2. Switch the sidebar to Changes. Click a file to open its diff (Changes / Full file at the top switches between the changed parts and the whole file).
 3. Read each hunk. Select lines and Stage selection to accept them, or Reject selection to discard them. Use Stage all to accept everything, or Discard file to drop a file's unstaged edits.
 4. Use blame to see which lines are committed history and which are uncommitted.
 5. Use Compare to diff two arbitrary files, for example an agent's generated output against a reference.

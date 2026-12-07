@@ -45,7 +45,7 @@ Cây thư mục
 - Menu chuột phải: Open, Open to the Side, Reveal in File Explorer, Select for Compare / Compare with Selected, Copy Path, Copy Relative Path, Rename (F2), Delete (vào Thùng rác), New File, New Folder, Find in Folder, Open in Integrated Terminal.
 
 Review thay đổi git
-- Danh sách Changes ở sidebar; diff dạng split hoặc unified cho từng file.
+- Danh sách Changes ở sidebar; diff dạng split hoặc unified cho từng file, xem phần thay đổi (bấm để mở rộng đoạn bị gập) hoặc toàn bộ file. Chuột phải một mục: mở diff hoặc file, Reveal in Files (chuyển sang cây thư mục, mở sẵn các thư mục cha), stage, discard.
 - Stage / unstage / reject các dòng đã chọn, stage all / unstage all, discard cả file (có xác nhận).
 - Màn hình merge 3 chiều (ours | result | theirs) cho xung đột.
 - Blame kiểu GitLens: blame inline ở dòng hiện tại, cột blame tùy chọn, thẻ chi tiết commit khi rê chuột. Chạy ngoài luồng UI, chỉ trong repo bạn đã tin cậy.
@@ -107,7 +107,7 @@ Toolchain được ghim trong `rust-toolchain.toml`. Kết quả: `target\releas
 ## Quy trình review
 
 1. Chờ agent xong. Mở dự án trong Nib (chuột phải thư mục, hoặc `nib .`).
-2. Chuyển sidebar sang Changes. Bấm một file để mở diff.
+2. Chuyển sidebar sang Changes. Bấm một file để mở diff (Changes / Full file ở trên cùng chuyển giữa phần thay đổi và toàn bộ file).
 3. Đọc từng hunk. Chọn dòng rồi Stage selection để chấp nhận, hoặc Reject selection để bỏ. Stage all để chấp nhận tất cả, Discard file để bỏ thay đổi chưa stage của file.
 4. Dùng blame để biết dòng nào là lịch sử đã commit, dòng nào chưa commit.
 5. Dùng Compare để so hai file bất kỳ.

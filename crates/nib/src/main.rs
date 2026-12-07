@@ -235,6 +235,8 @@ struct Nib {
     purged: bool,
     blame_inline: bool,
     blame_gutter: bool,
+    /// Diff tabs show the whole file (else only the changes, gaps expandable).
+    diff_full: bool,
     bcard: Option<blame::Card>,
     bhover: Option<(usize, u64)>,
     bpos: Point<Pixels>,
@@ -301,7 +303,7 @@ impl Nib {
             term: None, term_open: false, term_focus: false, term_h: 260.0, term_drag: false, term_sel: false, term_seq: 0, tcw: 7.8, vp_w: 0.0, term_bounds: Rc::new(Cell::new(Bounds::default())),
             pref: saved.dark, saved: saved.clone(), vp_h: 0.0, theme_touched: false, menu: None, menu_b: (0..MENUS.len()).map(|_| Rc::new(Cell::new(Bounds::default()))).collect(), dialog: None,
             icon: Arc::new(Image::from_bytes(ImageFormat::Png, ICON_PNG.to_vec())), last_title: String::new(), purged: false,
-            blame_inline: saved.blame_inline, blame_gutter: saved.blame_gutter, bcard: None, bhover: None, bpos: Point::default(), bseq: 0, bclose_seq: 0, bcard_hover: false, bmsgs: Default::default(),
+            blame_inline: saved.blame_inline, blame_gutter: saved.blame_gutter, diff_full: saved.diff_full, bcard: None, bhover: None, bpos: Point::default(), bseq: 0, bclose_seq: 0, bcard_hover: false, bmsgs: Default::default(),
             tmenu: None, tedit: None, compare_sel: None, tree_focus: false, lang_menu: None, lang_b: Rc::new(Cell::new(Bounds::default())), qs: None, tab_scroll: ScrollHandle::new(), tab_seen: Cell::new((0, 0)),
         };
         cx.on_app_quit(|this, _| { this.wv.shutdown(); this.term_kill_now(); this.save_settings(); async {} }).detach();
@@ -1200,6 +1202,17 @@ impl Nib {
                 self.tree_act(a, t, cx);
                 return Some(400);
             }
+            // Changes list menu: chmenu:<repo-relative path> chact:<changes|open|reveal|stage>; dfull:<0|1> diff tabs whole file or changes
+            "chmenu" => { if let Some(c) = self.changes.iter().find(|c| c.path == arg).cloned() { self.open_change_menu(point(px(60.), px(140.)), c.path, c.kind, c.code, cx); } }
+            "chact" => {
+                use treeops::TAct::*;
+                if let Some(g) = self.tmenu.take().and_then(|m| m.git) {
+                    let a = match arg.as_str() { "changes" => OpenChanges, "open" => Open, "stage" => StageFile, _ => RevealInTree };
+                    self.change_act(a, g, cx);
+                }
+                return Some(600);
+            }
+            "dfull" => { self.set_diff_full(arg == "1", cx); return Some(400); }
             "tin" => { if let Some(e) = self.tedit.as_mut() { e.inp.set(&arg); e.inp.all = false; e.err = if arg.is_empty() { None } else { fsys::name_error(&arg) }; } cx.notify(); }
             "tcommit" => { self.tedit_commit(cx); return Some(500); }
             "tcancel" => { self.tedit_cancel(); cx.notify(); }
@@ -1286,6 +1299,7 @@ unavailable {:?}
             search_include: self.find.inc.text.clone(),
             search_exclude: self.find.exc.text.clone(),
             search_use_ignore: self.find.use_ignore,
+            diff_full: self.diff_full,
         };
         let old = sys::Settings { w: r(self.saved.w), h: r(self.saved.h), sidebar: r(self.saved.sidebar), ..self.saved.clone() };
         if cur != old { let _ = cur.save(); }

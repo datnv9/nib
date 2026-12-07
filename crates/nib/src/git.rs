@@ -64,6 +64,18 @@ pub fn color(code: char, dark: bool) -> u32 {
 
 pub(crate) const MAX_DIFF_BYTES: usize = 2 * 1024 * 1024;
 
+/// Diffs are read with the whole file as context, so the diff view can show the full file or expand any gap.
+/// A file under MAX_DIFF_BYTES has fewer lines than this, so every line fits; bigger output falls back to 3 lines.
+pub(crate) const FULL_CTX: &str = "-U2097152";
+
+/// `git <args with {ctx}>` with full context, else with git's default context when that output is too large.
+fn diff_full(repo: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    let with = |ctx: &'static str| -> Vec<&str> { let mut a = args.to_vec(); let i = a.iter().position(|x| *x == "--").unwrap_or(a.len()); a.insert(i, ctx); a };
+    let t = git_bytes(repo, &with(FULL_CTX), None)?;
+    if t.len() <= MAX_DIFF_BYTES { return Ok(t); }
+    git_bytes(repo, &with("-U3"), None)
+}
+
 pub(crate) fn is_binary_patch(t: &[u8]) -> bool {
     t.split(|&b| b == b'\n').any(|l| l.starts_with(b"Binary files ") || l.starts_with(b"GIT binary patch"))
 }
@@ -77,7 +89,7 @@ pub fn content(repo: &Path, path: &str, kind: Kind) -> Content {
             let mut args = vec!["diff", "--no-color"];
             if kind == Kind::Staged { args.push("--cached"); }
             args.extend(["--", path]);
-            match git_bytes(repo, &args, None) {
+            match diff_full(repo, &args) {
                 Err(e) => Content::Notice(e),
                 Ok(t) if t.iter().all(|b| b.is_ascii_whitespace()) => Content::Notice("No changes".into()),
                 Ok(t) if is_binary_patch(&t) => Content::Notice("binary file: no text diff available".into()),
@@ -115,7 +127,7 @@ fn untracked_patch(repo: &Path, path: &str) -> Content {
 /// Patch of one file in one commit (`git show <hash> -- <file>`), for the read-only commit diff tab.
 pub fn commit_content(repo: &Path, hash: &str, path: &str) -> Content {
     if !crate::blame::is_hash(hash) { return Content::Notice("Invalid commit".into()); }
-    match git_bytes(repo, &["show", "--no-color", "--no-ext-diff", "--no-textconv", "--format=", hash, "--", path], None) {
+    match diff_full(repo, &["show", "--no-color", "--no-ext-diff", "--no-textconv", "--format=", hash, "--", path]) {
         Err(e) => Content::Notice(e),
         Ok(t) if t.iter().all(|b| b.is_ascii_whitespace()) => Content::Notice("No changes to this file in that commit".into()),
         Ok(t) if is_binary_patch(&t) => Content::Notice("binary file: no text diff available".into()),

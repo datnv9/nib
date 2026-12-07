@@ -45,10 +45,13 @@ pub(crate) fn syntax_for(path: &Path) -> impl Fn(&str, &str) -> Vec<(std::ops::R
     }
 }
 
-/// New split diff state highlighted as `path`.
-pub(crate) fn new_state(path: &Path, cx: &mut App) -> Entity<DiffState> {
+/// Unchanged lines shown around each change; None = the whole file (diffs carry full context, see `git::FULL_CTX`).
+pub(crate) fn context_for(full: bool) -> Option<usize> { if full { None } else { Some(3) } }
+
+/// New split diff state highlighted as `path`, showing the whole file or only the changes.
+pub(crate) fn new_state(path: &Path, full: bool, cx: &mut App) -> Entity<DiffState> {
     let f = syntax_for(path);
-    cx.new(|cx| DiffState::new([], cx).with_mode(DiffMode::Split).with_syntax_highlighter(f))
+    cx.new(|cx| DiffState::new([], cx).with_mode(DiffMode::Split).with_context_lines(context_for(full)).with_syntax_highlighter(f))
 }
 
 /// (Re)load a diff tab from git; leaves the view untouched when the content did not change.
@@ -201,7 +204,7 @@ impl Nib {
         if self.git_trust != Some(true) { return; }
         self.sel_change = Some((path.clone(), kind));
         if let Some(i) = self.tabs.iter().position(|t| t.diff.as_ref().is_some_and(|d| d.path == path && d.kind == kind && d.commit.is_none())) { self.activate(i, cx); return; }
-        let state = new_state(&repo.join(&path), cx);
+        let state = new_state(&repo.join(&path), self.diff_full, cx);
         let subs = vec![
             cx.observe(&state, |_, _, cx| cx.notify()),
             cx.subscribe(&state, |this, st, ev: &DiffEvent, cx| {
@@ -236,7 +239,7 @@ impl Nib {
         if self.git_trust != Some(true) { return; }
         let short = hash[..hash.len().min(7)].to_string();
         if let Some(i) = self.tabs.iter().position(|t| t.diff.as_ref().is_some_and(|d| d.commit.as_deref() == Some(hash.as_str()) && d.path == file)) { self.activate(i, cx); return; }
-        let state = new_state(&repo.join(&file), cx);
+        let state = new_state(&repo.join(&file), self.diff_full, cx);
         let subs = vec![cx.observe(&state, |_, _, cx| cx.notify())];
         let msg = if summary.is_empty() { format!("Commit {short}") } else { format!("Commit {short}: {summary}") };
         let d = DiffTab { repo: repo.clone(), path: file.clone(), kind: Kind::Conflict, state, fp: None, sel: None, split: true, notice: Some("Loading...".into()), msg, last: None, confirm: None, merge: None, commit: Some(hash.clone()), _subs: subs };
@@ -256,6 +259,22 @@ impl Nib {
         d.split = split;
         let m = if split { DiffMode::Split } else { DiffMode::Unified };
         d.state.update(cx, |s, cx| s.set_mode(m, cx));
+        cx.notify();
+    }
+
+    /// Whole file or changes only, for every diff tab (a saved preference).
+    pub fn set_diff_full(&mut self, full: bool, cx: &mut Context<Self>) {
+        self.diff_full = full;
+        for t in &self.tabs {
+            if let Some(d) = t.diff.as_ref() {
+                d.state.update(cx, |s, cx| {
+                    s.set_context_lines(context_for(full), cx);
+                    // start at the top of the file (the kept scroll anchor can leave the first rows under the file header)
+                    if let Some(f) = s.files().first().map(|f| f.path().to_string()) { s.scroll_to_file(&f, cx); }
+                });
+            }
+        }
+        self.save_settings();
         cx.notify();
     }
 
@@ -356,12 +375,14 @@ impl Nib {
                         let col = rgb(git::color(c.code, dark));
                         let g = SharedString::from(format!("chg{ix}"));
                         let kind = c.kind;
-                        let (p1, p2, p3) = (c.path.clone(), c.path.clone(), c.path.clone());
+                        let (p1, p2, p3, p4) = (c.path.clone(), c.path.clone(), c.path.clone(), c.path.clone());
+                        let code = c.code;
                         let abtn = move |id: &'static str, icon: &'static str| div().id((id, ix)).w(px(20.)).h(px(20.)).flex().flex_none().items_center().justify_center().rounded(px(4.)).cursor_pointer()
                             .hover(|d| d.bg(p.border)).child(svg().path(icon).size(px(14.)).text_color(p.fg));
                         Some(h_flex().id(("ch", ix)).group(g.clone()).w_full().h(px(24.)).mx_1().pl_2().pr_1().gap_2().items_center().rounded(px(theme::CTRL)).text_sm().text_color(p.fg).cursor_pointer()
                             .when(sel, |d| d.bg(p.selection)).when(!sel, |d| d.hover(|d| d.bg(p.hover)))
                             .on_click(cx.listener(move |this, _, _, cx| this.open_diff(ci, cx)))
+                            .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| { this.open_change_menu(ev.position, p4.clone(), kind, code, cx); cx.stop_propagation(); }))
                             .child(crate::icon_img(fileicons::file_id(&file)))
                             .child(div().flex_none().max_w(px(180.)).truncate().text_color(col).when(c.code == 'D', |d| d.line_through()).child(file))
                             .child(div().flex_1().min_w_0().truncate().text_xs().text_color(p.fg_dim).child(dir))
@@ -411,7 +432,10 @@ impl Nib {
         let mut bar = h_flex().flex_none().flex_wrap().gap_2().p_2().items_center().border_b_1().border_color(p.border)
             .child(h_flex().p(px(2.)).gap(px(2.)).rounded(px(theme::CTRL)).bg(p.editor).border_1().border_color(p.border)
                 .child(seg("d-split", "Split", d.split).on_click(cx.listener(move |this, _, _, cx| this.set_diff_mode(i, true, cx))))
-                .child(seg("d-uni", "Unified", !d.split).on_click(cx.listener(move |this, _, _, cx| this.set_diff_mode(i, false, cx)))));
+                .child(seg("d-uni", "Unified", !d.split).on_click(cx.listener(move |this, _, _, cx| this.set_diff_mode(i, false, cx)))))
+            .child(h_flex().p(px(2.)).gap(px(2.)).rounded(px(theme::CTRL)).bg(p.editor).border_1().border_color(p.border)
+                .child(seg("d-chg", "Changes", !self.diff_full).on_click(cx.listener(|this, _, _, cx| this.set_diff_full(false, cx))))
+                .child(seg("d-full", "Full file", self.diff_full).on_click(cx.listener(|this, _, _, cx| this.set_diff_full(true, cx)))));
         if d.notice.is_none() {
             if matches!(kind, Kind::Unstaged | Kind::Untracked) {
                 bar = bar.child(btn("d-stage", "Stage selection", true).on_click(cx.listener(move |this, _, _, cx| this.diff_sel_action(i, Action::Stage, cx))))

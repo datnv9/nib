@@ -45,7 +45,9 @@
   }
   const HR = {
     home: () => '#/',
-    tree: (r, p) => '#/tree/' + r + (p ? '/' + encPath(p) : ''),
+    tree: (r, p, o) => '#/tree/' + r + (p ? '/' + encPath(p) : '') + qs(o || {}),
+    // the folder of `p` in Files, with `p` selected and scrolled into view
+    reveal: (r, p) => { const i = (p || '').lastIndexOf('/'); return HR.tree(r, i < 0 ? '' : p.slice(0, i), { sel: p.slice(i + 1) }); },
     file: (r, p, o) => '#/file/' + r + '/' + encPath(p) + qs(o || {}),
     diff: (r, p, o) => '#/diff/' + r + '/' + encPath(p) + qs(o || {}),
     conflict: (r, p) => '#/conflict/' + r + '/' + encPath(p),
@@ -328,7 +330,7 @@
   const GIT_LABEL = { M: 'modified', A: 'added', D: 'deleted', '?': 'untracked', U: 'conflicted', '!': 'ignored', R: 'renamed' };
   function gitBadge(g) { return g ? h('span', { class: 'gb g' + (g === '?' ? 'Q' : g), title: GIT_LABEL[g] || g, 'aria-label': GIT_LABEL[g] || g, text: g }) : null; }
   async function vTree(rt) {
-    const root = rt.root || defRoot(), path = rt.rest;
+    const root = rt.root || defRoot(), path = rt.rest, selName = rt.q.get('sel') || '';
     const d = await api('/api/tree', { root, path });
     const entries = d.entries || [];
     const list = h('ul', { class: 'list' });
@@ -339,7 +341,7 @@
         const rel = (path ? path + '/' : '') + e.name;
         const isDir = e.kind === 'dir';
         const href = isDir ? HR.tree(root, rel) : HR.file(root, rel);
-        return h('li', null, h('a', { class: 'row', href }, icon(isDir ? 'folder' : 'file'),
+        return h('li', { class: selName && e.name === selName ? 'sel' : null }, h('a', { class: 'row', href }, icon(isDir ? 'folder' : 'file'),
           h('span', { class: 't' }, h('span', { class: 'n', text: e.name + (e.link ? '  (link)' : '') }),
             h('span', { class: 'm', text: [isDir ? '' : fmtSize(e.size), fmtTime(e.mtime)].filter(Boolean).join(' · ') })), gitBadge(e.git)));
       });
@@ -354,7 +356,8 @@
         h('a', { class: 'btn', href: HR.log(root, path) }, icon('clock'), 'History'),
         S.features.search !== false ? h('a', { class: 'btn', href: HR.search(root) }, icon('search'), 'Search') : null),
       list, d.truncated ? h('p', { class: 'note', text: 'Listing truncated: too many entries.' }) : null);
-    return { node, crumbs: rootCrumbs(root, path), title: path || rootName(root) };
+    const after = () => { const s = list.querySelector('li.sel'); if (s) { s.scrollIntoView({ block: 'center' }); const a = s.querySelector('a'); if (a) a.focus({ preventScroll: true }); } };
+    return { node, crumbs: rootCrumbs(root, path), title: path || rootName(root), after };
   }
 
   // ---------- File ----------
@@ -1175,17 +1178,19 @@
     }
     return wrap;
   }
-  function diffNotes(d) { return h('div', null, d.binary ? h('p', { class: 'note', text: 'Binary content: not shown.' }) : null, d.truncated ? h('p', { class: 'note', text: 'Diff truncated: too large to show completely.' }) : null); }
+  function diffNotes(d) { return h('div', null, d.binary ? h('p', { class: 'note', text: 'Binary content: not shown.' }) : null, d.truncated ? h('p', { class: 'note', text: 'Diff truncated: too large to show completely.' }) : null,
+    d.fullTooLarge ? h('p', { class: 'note', text: 'The file is too large to show whole: only the changes are shown.' }) : null); }
 
   async function vDiff(rt) {
     const root = rt.root, path = rt.rest, staged = rt.q.get('staged') === '1', commit = rt.q.get('commit') || '';
-    const ctxN = rt.q.get('context') || '3';
+    const CTX = ['3', '10', '25', '100', 'all'];
+    const ctxN = CTX.includes(rt.q.get('context')) ? rt.q.get('context') : (CTX.includes(pref('dctx', '3')) ? pref('dctx', '3') : '3');
     const d = await api('/api/diff', { root, path, staged: staged ? 1 : 0, commit, context: ctxN });
-    const sel = h('select', { class: 'inp', 'aria-label': 'Context lines' }, ['3', '10', '25', '100'].map((v) => h('option', { value: v, selected: v === ctxN, text: v + ' context' })));
-    sel.addEventListener('change', () => { location.hash = HR.diff(root, path, { staged: staged ? 1 : 0, commit, context: sel.value }); });
+    const sel = h('select', { class: 'inp', 'aria-label': 'Context lines' }, CTX.map((v) => h('option', { value: v, selected: v === ctxN, text: v === 'all' ? 'Full file' : v + ' context' })));
+    sel.addEventListener('change', () => { setPref('dctx', sel.value); location.hash = HR.diff(root, path, { staged: staged ? 1 : 0, commit, context: sel.value }); });
     const node = h('div', null, h('h1', { text: path.split('/').pop() || 'Diff' }),
       h('p', { class: 'note' }, (commit ? 'Commit ' + commit.slice(0, 8) + ' · ' : staged ? 'Staged · ' : 'Working tree · '), statEl(d.additions || 0, d.deletions || 0)),
-      h('div', { class: 'bar' }, h('a', { class: 'btn', href: HR.file(root, path) }, icon('file'), 'Open file'), h('a', { class: 'btn', href: HR.log(root, path) }, icon('clock'), 'History')),
+      h('div', { class: 'bar' }, h('a', { class: 'btn', href: HR.file(root, path) }, icon('file'), 'Open file'), h('a', { class: 'btn', href: HR.reveal(root, path) }, icon('folder'), 'Show in Files'), h('a', { class: 'btn', href: HR.log(root, path) }, icon('clock'), 'History')),
       diffControls(sel), diffNotes(d), filesBlock(d.unified, d.hl));
     return { node, crumbs: [{ label: 'Changes', href: HR.changes(root) }, { label: path || 'Diff' }], title: 'Diff ' + path };
   }
@@ -1304,6 +1309,10 @@
       const card = h('div', { class: 'fc', id: 'fc' + i }, h('div', { class: 'fhd' }, btn, viewedLbl), editOn() && it.status !== 'U' ? fileActions(root, it) : null, diffBox);
       let loaded = false;
       const go = (j) => { const c = cards[j]; if (c) { c.open(true); c.el.scrollIntoView({ block: 'start' }); } };
+      const tools = () => h('div', { class: 'ftools' },
+        it.nodiff || it.status === 'U' ? null : h('a', { class: 'btn sm', href: HR.diff(root, it.path, { staged: it.staged ? 1 : 0, context: 'all' }) }, 'Full file'),
+        it.status === 'D' ? null : h('a', { class: 'btn sm', href: HR.file(root, it.path) }, icon('file'), 'Open file'),
+        h('a', { class: 'btn sm', href: HR.reveal(root, it.path) }, icon('folder'), 'Show in Files'));
       const nav = h('div', { class: 'fnav' },
         h('button', { class: 'btn sm', type: 'button', onclick: () => go(i - 1) }, '← Previous file'),
         h('button', { class: 'btn sm', type: 'button', onclick: () => go(i + 1) }, 'Next file →'));
@@ -1314,12 +1323,12 @@
           if (it.status === 'U') {
             const links = h('div', { class: 'pad' }, h('a', { href: HR.file(root, it.path), text: 'Open file' }), ' · ', h('a', { href: HR.conflict(root, it.path), text: 'Full page' }));
             diffBox.replaceChildren(h('p', { class: 'pad muted', text: 'Loading conflict…' }));
-            try { diffBox.replaceChildren(await conflictView(root, it.path, () => render()), links, nav); applyCodePrefs(); }
+            try { diffBox.replaceChildren(tools(), await conflictView(root, it.path, () => render()), links, nav); applyCodePrefs(); }
             catch (e) { loaded = false; diffBox.replaceChildren(errorCard(e), links, nav); }
             return;
           }
           if (it.nodiff) {
-            diffBox.replaceChildren(h('div', { class: 'pad' }, it.status === '?' ? 'New file not yet tracked by git. ' : 'Merge conflict. ', h('a', { href: HR.file(root, it.path), text: 'Open file' })), nav); return;
+            diffBox.replaceChildren(tools(), h('div', { class: 'pad' }, it.status === '?' ? 'New file not yet tracked by git. ' : 'Merge conflict. ', h('a', { href: HR.file(root, it.path), text: 'Open file' })), nav); return;
           }
           diffBox.replaceChildren(h('p', { class: 'pad muted', text: 'Loading diff…' }));
           try {
@@ -1327,7 +1336,7 @@
             stat.replaceChildren(statEl(r.additions || 0, r.deletions || 0));
             const files = parseDiff(r.unified, r.hl);
             const dctx = editOn() && r.hunkHashes ? { root, path: it.path, staged: !!it.staged, hashes: r.hunkHashes, fileHash: r.fileHash } : null;
-            diffBox.replaceChildren(h('div', { class: 'meta', hidden: it.old ? null : true, text: it.old ? 'renamed from ' + it.old : '' }), diffNotes(r), h('div', null, files.length ? files.map((f) => mkDiff(f, files.length === 1 ? dctx : null)) : h('p', { class: 'pad muted', text: r.binary ? '' : 'No differences.' })), nav);
+            diffBox.replaceChildren(tools(), h('div', { class: 'meta', hidden: it.old ? null : true, text: it.old ? 'renamed from ' + it.old : '' }), diffNotes(r), h('div', null, files.length ? files.map((f) => mkDiff(f, files.length === 1 ? dctx : null)) : h('p', { class: 'pad muted', text: r.binary ? '' : 'No differences.' })), nav);
             applyCodePrefs();
           } catch (e) { loaded = false; diffBox.replaceChildren(errorCard(e), nav); }
         }

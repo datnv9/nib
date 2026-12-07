@@ -9,14 +9,22 @@ use gpui_kit::*;
 use crate::buf::Buf;
 use crate::input::LineInput;
 use crate::theme::{self, Palette, RADIUS};
+use crate::git::Kind;
 use crate::{fileicons, fsys, hl, icon_img, name_of, Dialog, Nib, FF};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub(crate) enum TAct { Sep, Open, OpenSide, Reveal, Terminal, SelCompare, CompareWith, CopyPath, CopyRel, Rename, Delete, NewFile, NewFolder, FindIn, Refresh }
+pub(crate) enum TAct { Sep, Open, OpenSide, Reveal, Terminal, SelCompare, CompareWith, CopyPath, CopyRel, Rename, Delete, NewFile, NewFolder, FindIn, Refresh,
+    // Changes list entries only
+    OpenChanges, RevealInTree, StageFile, DiscardFile }
+
+/// A Changes list entry the menu was opened on: path relative to the repository, group, status code.
+#[derive(Clone)]
+pub(crate) struct GitTarget { pub path: String, pub kind: Kind, pub code: char }
 
 /// Open tree context menu: where it was opened and the row it belongs to (None = empty area).
+/// `git` is set for a menu opened on the Changes list (then `target` is that file's full path).
 #[derive(Clone)]
-pub(crate) struct TMenu { pub at: Point<Pixels>, pub target: Option<(PathBuf, bool)> }
+pub(crate) struct TMenu { pub at: Point<Pixels>, pub target: Option<(PathBuf, bool)>, pub git: Option<GitTarget> }
 
 #[derive(Clone)]
 pub(crate) enum EditKind { Rename(PathBuf), New { dir: PathBuf, folder: bool } }
@@ -50,7 +58,77 @@ impl Nib {
         self.menu = None; self.col_menu = None; self.lang_menu = None;
         if let Some((p, _)) = &target { self.selected = Some(p.clone()); }
         self.tree_focus = true; self.find_active = false;
-        self.tmenu = Some(TMenu { at, target });
+        self.tmenu = Some(TMenu { at, target, git: None });
+        cx.notify();
+    }
+
+    /// Right-click on a Changes list entry.
+    pub(crate) fn open_change_menu(&mut self, at: Point<Pixels>, path: String, kind: Kind, code: char, cx: &mut Context<Self>) {
+        let Some(repo) = self.git_root.clone() else { return };
+        self.tedit_cancel();
+        self.menu = None; self.col_menu = None; self.lang_menu = None;
+        self.sel_change = Some((path.clone(), kind));
+        self.tmenu = Some(TMenu { at, target: Some((repo.join(&path), false)), git: Some(GitTarget { path, kind, code }) });
+        cx.notify();
+    }
+
+    pub(crate) fn change_menu_items(&self, g: &GitTarget) -> Vec<(String, String, TAct)> {
+        use TAct::*;
+        let s = |l: &str, a| (l.to_string(), String::new(), a);
+        let gone = g.code == 'D';
+        let mut v = vec![s("Open Changes", OpenChanges)];
+        if !gone { v.extend([s("Open File", Open), s("Open to the Side", OpenSide)]); }
+        v.push(s("", Sep));
+        v.push(s(if gone { "Reveal Folder in Files" } else { "Reveal in Files" }, RevealInTree));
+        if !gone { v.push(s("Reveal in File Explorer", Reveal)); }
+        v.extend([s("", Sep), s("Copy Path", CopyPath), s("Copy Relative Path", CopyRel)]);
+        match g.kind {
+            Kind::Conflict => {}
+            Kind::Staged => v.extend([s("", Sep), s("Unstage Changes", StageFile)]),
+            Kind::Unstaged | Kind::Untracked => v.extend([s("", Sep), s("Stage Changes", StageFile), s(if g.kind == Kind::Untracked { "Delete File..." } else { "Discard Changes..." }, DiscardFile)]),
+        }
+        v
+    }
+
+    /// Changes list menu actions; file actions (open, copy, explorer) go through `tree_act`.
+    pub(crate) fn change_act(&mut self, a: TAct, g: GitTarget, cx: &mut Context<Self>) {
+        let Some(repo) = self.git_root.clone() else { return };
+        let full = repo.join(&g.path);
+        match a {
+            TAct::OpenChanges => self.open_diff_for(g.path, g.kind, cx),
+            TAct::RevealInTree => self.reveal_in_tree(full, cx),
+            TAct::StageFile => self.file_op(&g.path, g.kind, cx),
+            TAct::DiscardFile => self.dialog = Some(Dialog::Discard(g.path, g.kind)),
+            TAct::Reveal => if let Err(e) = fsys::reveal(&full, false) { self.tmsg("Reveal in File Explorer", format!("Could not start Explorer: {e}")); },
+            _ => { self.tree_act(a, Some((full, false)), cx); return; }
+        }
+        cx.notify();
+    }
+
+    /// Switch the sidebar to Files, expand the folders down to `path` and select it (its nearest existing folder when
+    /// the file is gone, e.g. a deleted file in the Changes list).
+    pub(crate) fn reveal_in_tree(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else { return };
+        let Some(rel) = fsys::rel_path(&root, &path) else { self.tmsg("Reveal in Files", format!("{} is outside the open folder.", path.display())); return };
+        self.tedit_cancel();
+        self.side_changes = false; self.side_search = false; self.find_active = false;
+        let comps: Vec<&str> = rel.split('/').filter(|c| !c.is_empty()).collect();
+        let (mut cur, mut found) = (root.clone(), None);
+        for (k, c) in comps.iter().enumerate() {
+            let next = cur.join(c);
+            let Some(ix) = self.rows.iter().position(|r| r.path == next) else { break };
+            if k + 1 < comps.len() && self.rows[ix].is_dir && !self.rows[ix].expanded { self.toggle_dir(ix, cx); }
+            found = Some(ix);
+            cur = next;
+        }
+        match found {
+            Some(ix) => {
+                self.selected = Some(self.rows[ix].path.clone());
+                self.tree_scroll.scroll_to_item_strict(ix, ScrollStrategy::Center);
+            }
+            None => self.selected = None,
+        }
+        self.tree_focus = true;
         cx.notify();
     }
 
@@ -72,22 +150,26 @@ impl Nib {
     }
 
     pub(crate) fn tree_menu_popup(&self, m: &TMenu, p: Palette, cx: &mut Context<Self>) -> Div {
-        let items = self.tree_menu_items(&m.target);
+        let items = match &m.git { Some(g) => self.change_menu_items(g), None => self.tree_menu_items(&m.target) };
         let seps = items.iter().filter(|i| i.2 == TAct::Sep).count() as f32;
         let (w, h) = (260.0f32, (items.len() as f32 - seps) * 28.0 + seps * 9.0 + 10.0);
         let x = f32::from(m.at.x).min(self.vp_w - w - 4.0).max(4.0);
         let y = f32::from(m.at.y).min(self.vp_h - h - 4.0).max(4.0);
         let dark = self.mode.is_dark();
         let bg: Hsla = if dark { hsla(0., 0., 0.17, 1.) } else { hsla(0., 0., 0.98, 1.) };
-        let target = m.target.clone();
+        let (target, git) = (m.target.clone(), m.git.clone());
         div().absolute().top(px(y)).left(px(x)).occlude().w(px(w)).p_1().rounded(px(RADIUS)).bg(bg).shadow_lg()
             .border_1().border_color(p.border).text_sm().text_color(p.fg).flex().flex_col()
             .children(items.into_iter().enumerate().map(|(k, (label, hint, act))| {
                 if act == TAct::Sep { return div().h(px(1.)).mx_2().my_1().bg(p.border).into_any_element(); }
-                let t = target.clone();
+                let (t, g) = (target.clone(), git.clone());
                 h_flex().id(("tm", k)).h(px(28.)).px_2().gap_6().items_center().justify_between().rounded(px(theme::CTRL)).cursor_pointer()
                     .hover(|d| d.bg(p.hover)).active(|d| d.bg(p.border))
-                    .on_click(cx.listener(move |this, _, _, cx| { this.tmenu = None; this.tree_act(act, t.clone(), cx); cx.notify(); }))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.tmenu = None;
+                        match g.clone() { Some(g) => this.change_act(act, g, cx), None => this.tree_act(act, t.clone(), cx) }
+                        cx.notify();
+                    }))
                     .child(div().child(label)).child(div().text_xs().text_color(p.fg_dim).truncate().max_w(px(110.)).child(hint))
                     .into_any_element()
             }))
@@ -130,6 +212,8 @@ impl Nib {
                 self.save_settings();
             }
             TAct::Refresh => self.refresh_tree(cx),
+            TAct::OpenChanges | TAct::StageFile | TAct::DiscardFile => {}
+            TAct::RevealInTree => self.reveal_in_tree(path, cx),
         }
         cx.notify();
     }

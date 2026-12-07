@@ -904,15 +904,37 @@ fn diff_value(raw: Vec<u8>, truncated: bool, allow: bool) -> Value {
     json!({ "unified": text, "binary": bin, "truncated": was_cut, "additions": a, "deletions": d, "hl": hl })
 }
 
-fn diff_response(raw: Vec<u8>, truncated: bool, allow: bool) -> R {
-    ok(diff_value(raw, truncated, allow))
+/// `context=all`: the whole file as context. Larger than DIFF_CAP falls back to 3 lines (`fullTooLarge`).
+const FULL_CTX: &str = "-U2097152";
+
+/// Runs a diff whose context argument is `FULL_CTX` or `-U<n>`; a too-large whole-file diff is rerun with `-U3`.
+/// Returns the output and whether it fell back.
+fn diff_run(st: &State, root: &Root, args: &[&str]) -> Result<(gitx::GitOut, bool), ApiErr> {
+    let o = git_run(st, root, args, DIFF_CAP + 1)?;
+    if args.contains(&FULL_CTX) && (o.truncated || o.stdout.len() > DIFF_CAP) {
+        let small: Vec<&str> = args.iter().map(|a| if *a == FULL_CTX { "-U3" } else { *a }).collect();
+        return Ok((git_run(st, root, &small, DIFF_CAP + 1)?, true));
+    }
+    Ok((o, false))
 }
 
-/// Working-tree / index diffs of one path, with the hashes write mode needs (edit mode only).
-fn diff_for_edit(st: &State, root: &Root, path: &str, raw: Vec<u8>, truncated: bool) -> R {
+fn diff_response(raw: Vec<u8>, truncated: bool, allow: bool, fell: bool) -> R {
+    let mut v = diff_value(raw, truncated, allow);
+    if fell {
+        v["fullTooLarge"] = json!(true);
+    }
+    ok(v)
+}
+
+/// Working-tree / index diffs of one path, with the hashes write mode needs (edit mode only; not for whole-file
+/// diffs, whose single hunk is not what the hunk actions rebuild).
+fn diff_for_edit(st: &State, root: &Root, path: &str, raw: Vec<u8>, truncated: bool, full: bool, fell: bool) -> R {
     let mut v = diff_value(raw, truncated, st.allow_secrets);
-    if st.edit.enabled {
+    if st.edit.enabled && !full {
         crate::edit::augment_diff(root, path, &mut v);
+    }
+    if fell {
+        v["fullTooLarge"] = json!(true);
     }
     ok(v)
 }
@@ -924,7 +946,8 @@ pub(crate) const DIFF_FLAGS: [&str; 7] = ["--no-ext-diff", "--no-textconv", "--n
 pub fn diff(st: &State, req: &Request) -> R {
     let (idx, root) = root_of(st, req)?;
     git_top(st, idx, root)?;
-    let ctx = format!("-U{}", num(req, "context", 3, 0, 50));
+    let full = req.q("context") == Some("all");
+    let ctx = if full { FULL_CTX.to_string() } else { format!("-U{}", num(req, "context", 3, 0, 50)) };
     if let Some(h) = req.q("commit") {
         let full = resolve_commit(st, root, h)?;
         let h = full.as_str();
@@ -935,11 +958,11 @@ pub fn diff(st: &State, req: &Request) -> R {
         let mut args = vec!["show", "--format=", "--first-parent", "-m"];
         args.extend(DIFF_FLAGS);
         args.extend([ctx.as_str(), h, "--", path]);
-        let o = git_run(st, root, &args, DIFF_CAP + 1)?;
+        let (o, fell) = diff_run(st, root, &args)?;
         if o.code != 0 {
             return Err(gitx::err_of(&o));
         }
-        return diff_response(o.stdout, o.truncated, st.allow_secrets);
+        return diff_response(o.stdout, o.truncated, st.allow_secrets, fell);
     }
     let path = git_path(st, req.q("path").unwrap_or(""))?;
     let staged = flag(req, "staged");
@@ -949,7 +972,7 @@ pub fn diff(st: &State, req: &Request) -> R {
     }
     args.extend(DIFF_FLAGS);
     args.extend([ctx.as_str(), "--", path]);
-    let o = git_run(st, root, &args, DIFF_CAP + 1)?;
+    let (o, fell) = diff_run(st, root, &args)?;
     if o.code != 0 {
         return Err(gitx::err_of(&o));
     }
@@ -963,17 +986,17 @@ pub fn diff(st: &State, req: &Request) -> R {
                     let mut a = vec!["diff", "--no-index"];
                     a.extend(DIFF_FLAGS);
                     a.extend([ctx.as_str(), "--", "/dev/null", fs.as_str()]);
-                    let o2 = git_run(st, root, &a, DIFF_CAP + 1)?;
+                    let (o2, fell2) = diff_run(st, root, &a)?;
                     if o2.code > 1 {
                         return Err(gitx::err_of(&o2));
                     }
                     let text = String::from_utf8_lossy(&o2.stdout).replace(&fs.replace('\\', "/"), path);
-                    return diff_for_edit(st, root, path, text.into_bytes(), o2.truncated);
+                    return diff_for_edit(st, root, path, text.into_bytes(), o2.truncated, full, fell2);
                 }
             }
         }
     }
-    diff_for_edit(st, root, path, o.stdout, o.truncated)
+    diff_for_edit(st, root, path, o.stdout, o.truncated, full, fell)
 }
 
 pub fn log(st: &State, req: &Request) -> R {

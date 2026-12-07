@@ -168,6 +168,8 @@ table.grid{border-collapse:separate;border-spacing:0;font:13px ui-monospace,Cons
 .half .tx{white-space:pre-wrap;overflow-wrap:anywhere}
 .half.empty{background:var(--sf)}
 .fnav{display:flex;gap:8px;justify-content:space-between;padding:8px;border-top:1px solid var(--bd)}
+.ftools{display:flex;flex-wrap:wrap;gap:8px;padding:8px;border-bottom:1px solid var(--bd)}
+.list li.sel .row{background:var(--sf2);box-shadow:inset 3px 0 0 var(--ac)}
 .meta{font:12px ui-monospace,Consolas,monospace;color:var(--muted);padding:6px 10px;overflow-wrap:anywhere}
 
 /* sheet / toast */

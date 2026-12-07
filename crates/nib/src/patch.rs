@@ -287,6 +287,31 @@ pub mod tests {
         assert_eq!(s.read("f.txt"), b"a\r\nB\r\nc\r\nd\r\nE\r\nf\r\n");
     }
 
+    /// Diff tabs read the whole file as context (git::FULL_CTX): one hunk; staging / rejecting a selection still works.
+    #[test]
+    fn full_context_partial_stage_and_reject() {
+        let s = Scratch::new("fullctx");
+        let old: String = (1..=40).map(|i| format!("l{i}\n")).collect();
+        s.write("f.txt", old.as_bytes());
+        s.commit();
+        let new = old.replace("l5\n", "L5\n").replace("l35\n", "L35\n");
+        s.write("f.txt", new.as_bytes());
+        let full = |staged: bool| {
+            let a: &[&str] = if staged { &["diff", "--cached", "--no-color", crate::git::FULL_CTX] } else { &["diff", "--no-color", crate::git::FULL_CTX] };
+            split_files(&git_bytes(&s.0, a, None).unwrap()).into_iter().next().unwrap()
+        };
+        let f = full(false);
+        assert_eq!(f.hunks.len(), 1);
+        apply(&s.0, &f, Sel { side: Side::Old, start: 35, end_side: Side::New, end: 35 }, Action::Stage).unwrap();
+        assert_eq!(git_bytes(&s.0, &["show", ":f.txt"], None).unwrap(), old.replace("l35\n", "L35\n").as_bytes());
+        let f = full(false);
+        apply(&s.0, &f, Sel { side: Side::Old, start: 5, end_side: Side::New, end: 5 }, Action::Restore).unwrap();
+        assert_eq!(s.read("f.txt"), old.replace("l35\n", "L35\n").as_bytes());
+        let f = full(true);
+        apply(&s.0, &f, Sel { side: Side::Old, start: 35, end_side: Side::New, end: 35 }, Action::Unstage).unwrap();
+        assert_eq!(git_bytes(&s.0, &["show", ":f.txt"], None).unwrap(), old.as_bytes());
+    }
+
     #[test]
     fn latin1_reject_keeps_bytes() {
         let s = Scratch::new("latin1");
