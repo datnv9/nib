@@ -149,6 +149,17 @@ table.grid{border-collapse:separate;border-spacing:0;font:13px ui-monospace,Cons
 .sg{text-align:center;font-weight:700;user-select:none}
 .tx{white-space:pre;padding-right:10px}
 .diff.wrap .tx{white-space:pre-wrap;overflow-wrap:anywhere}
+.cfv .cfbar{margin-bottom:6px}
+.cf{border:1px solid var(--warn);border-radius:12px;margin:10px 0;overflow:hidden;scroll-margin-top:calc(var(--topbh) + var(--sat) + 60px)}
+.cf.done{border-color:var(--bd)}
+.cfh{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:6px 10px;background:var(--sf);border-bottom:1px solid var(--bd)}
+.cfl{font-size:.8em;font-weight:600;color:var(--muted);padding:4px 10px;border-top:1px solid var(--bd)}
+.cfs.off{opacity:.38}.cfs.off .cfl{text-decoration:line-through}
+.cf-ours .cfl{color:var(--ac)}.cf-theirs .cfl{color:var(--addfg)}
+.cl-ours{background:var(--hunk)}.cl-theirs{background:var(--addbg)}
+.cfb>summary{cursor:pointer;font-size:.8em;color:var(--muted);padding:4px 10px;border-top:1px solid var(--bd);min-height:32px;display:flex;align-items:center}
+.cfb .cfl{display:none}
+.cfold{display:block;width:100%;text-align:left;border:0;border-top:1px dashed var(--bd);border-bottom:1px dashed var(--bd);background:var(--sf);color:var(--muted);font:inherit;padding:4px 10px;cursor:pointer;min-height:32px}
 .add{background:var(--addbg)}.add .sg{color:var(--addfg)}
 .del{background:var(--delbg)}.del .sg{color:var(--delfg)}
 .nl{color:var(--muted);font-style:italic;padding:0 10px}

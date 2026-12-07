@@ -464,6 +464,7 @@ pub fn write_op(req: &Request) -> Option<&'static str> {
         "/api/discard" => "discard",
         "/api/commit" => "commit",
         "/api/save" => "save",
+        "/api/resolve" => "resolve",
         _ => return None,
     })
 }
@@ -528,6 +529,7 @@ pub fn dispatch(st: &State, req: &Request, g: &Gate) -> Response {
         "discard" => discard(st, req, g),
         "commit" => commit(st, req, g),
         "save" => save(st, req, g),
+        "resolve" => resolve(st, req, g),
         _ => Err(ApiErr::new(404, "not found")),
     };
     let resp = match r {
@@ -642,7 +644,7 @@ fn audit_paths(paths: &[String]) -> String {
 /// Hash of the worktree file as the server sees it ("absent" when missing, "dir" for directories). Goes through
 /// the same confinement as every other read (`wpath` + `sec::open_file`: no links, blocklist, final-path check)
 /// and reads at most [`EDIT_MAX`] bytes; a bigger file is identified by size + modification time.
-fn file_hash(root: &Root, rel: &str) -> Result<String, ApiErr> {
+pub(crate) fn file_hash(root: &Root, rel: &str) -> Result<String, ApiErr> {
     let rel = wpath(root, rel, false)?;
     let p = root.path.join(&rel);
     let m = match std::fs::symlink_metadata(&p) {
@@ -1171,6 +1173,62 @@ fn save(st: &State, req: &Request, g: &Gate) -> R {
     }
     atomic_write(&p, &out, &meta)?;
     ok(json!({ "ok": true, "hash": gitx::fnv_hex(&out), "size": out.len() }))
+}
+
+/// POST /api/resolve `{root, path, choices: ["ours"|"theirs"|"both"|"base", ...], stages, expect}`: write the merge
+/// result for one conflicted file and `git add` it (the desktop merge view's "Save & mark resolved"). The merge is
+/// rebuilt here from the index; `stages` (index object ids) and `expect` (working file hash) must still be what the
+/// page showed, and every conflict needs a choice.
+fn resolve(st: &State, req: &Request, g: &Gate) -> R {
+    let v = body_charged(st, req, g)?;
+    let (idx, root) = pick_root(st, &v)?;
+    let (_, prefix) = git_top(st, idx, root)?;
+    let rel = wpath(root, str_of(&v, "path")?, true)?;
+    let stages = str_of(&v, "stages")?;
+    let expect = str_of(&v, "expect")?;
+    let names = v.get("choices").and_then(Value::as_array).ok_or_else(|| ApiErr::new(400, "missing choices"))?;
+    refuse_staging(st, root, std::slice::from_ref(&rel))?;
+    let mut l = crate::conflict::load(st, root, &prefix, &rel)?;
+    if !sec::ct_eq(l.stages.as_bytes(), stages.as_bytes()) {
+        return Ok(Response::json(409, &json!({ "error": "the conflict changed (merge state moved on); reload" })));
+    }
+    let cur = file_hash(root, &rel)?;
+    if !sec::ct_eq(cur.as_bytes(), expect.as_bytes()) {
+        return Ok(Response::json(409, &json!({ "error": "the file changed on disk since you opened it; reload", "currentHash": cur })));
+    }
+    let (count, _) = crate::merge3::counts(&l.segs);
+    if names.len() != count {
+        return Err(ApiErr::new(400, format!("{count} conflict(s): give one choice for each")));
+    }
+    let mut it = names.iter();
+    for s in l.segs.iter_mut() {
+        if let crate::merge3::Seg::Conflict(c) = s {
+            let n = it.next().and_then(Value::as_str).unwrap_or("");
+            c.choice = crate::merge3::Choice::from_name(n).ok_or_else(|| ApiErr::new(400, "every conflict needs a choice: ours, theirs, both or base"))?;
+        }
+    }
+    let out = crate::merge3::text(&l.segs, l.crlf);
+    if out.len() as u64 > SAVE_HARD_MAX {
+        return Err(ApiErr::new(413, "the result is larger than 5 MB; use git"));
+    }
+    let p = root.path.join(&rel);
+    let meta = std::fs::symlink_metadata(&p).map_err(|_| ApiErr::new(404, "not found"))?;
+    if !meta.is_file() || sys::is_link(&meta) {
+        return Err(ApiErr::new(400, "only regular files can be resolved here"));
+    }
+    if meta.permissions().readonly() {
+        return Err(ApiErr::new(403, "the file is read-only"));
+    }
+    begin(st, req, "resolve", &format!("{}:{rel} conflicts={count}", root.id))?;
+    // last look right before the swap (same confinement as save): still the file the user saw
+    let again = file_hash(root, &rel)?;
+    if !sec::ct_eq(again.as_bytes(), cur.as_bytes()) {
+        return Ok(Response::json(409, &json!({ "error": "the file changed on disk while resolving; nothing was written" })));
+    }
+    atomic_write(&p, out.as_bytes(), &meta)?;
+    let o = git_run(st, root, &["add", "--", rel.as_str()], 64 * 1024)?;
+    git_ok(&o, "add")?;
+    ok(json!({ "ok": true, "conflicts": count }))
 }
 
 #[cfg(test)]

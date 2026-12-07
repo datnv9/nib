@@ -865,3 +865,50 @@ fn file_hash_goes_through_confinement_and_is_capped() {
     c.finish();
     let _ = std::fs::remove_dir_all(&outside);
 }
+
+/// f.rs conflicted between the current branch and `side` (line 2 and line 5 changed on both).
+fn conflicted(dir: &Path) {
+    repo(dir);
+    std::fs::write(dir.join("f.rs"), "fn a() {}\nlet x = 1;\n\n\nlet y = 1;\n").unwrap();
+    git(dir, &["add", "."]);
+    git(dir, &["commit", "-q", "-m", "base"]);
+    git(dir, &["checkout", "-q", "-b", "side"]);
+    std::fs::write(dir.join("f.rs"), "fn a() {}\nlet x = \"theirs\";\n\n\nlet y = 3;\n").unwrap();
+    git(dir, &["commit", "-q", "-am", "side"]);
+    git(dir, &["checkout", "-q", "-"]);
+    std::fs::write(dir.join("f.rs"), "fn a() {}\nlet x = 2;\n\n\nlet y = 2;\n").unwrap();
+    git(dir, &["commit", "-q", "-am", "main"]);
+    let o = std::process::Command::new("git").args(["-c", "user.name=T", "-c", "user.email=t@t", "merge", "side"]).current_dir(dir).output().unwrap();
+    assert!(!o.status.success(), "merge must conflict");
+}
+
+#[test]
+fn conflict_view_and_resolve() {
+    let c = start_edit("ed-conflict", conflicted);
+    let v = c.get("/api/conflict?root=r0&path=f.rs").json();
+    assert_eq!(v["count"], 2, "{v}");
+    let segs = v["segs"].as_array().unwrap();
+    let first = segs.iter().find(|s| s.get("ours").is_some()).unwrap();
+    assert_eq!(first["ours"][0], "let x = 2;");
+    assert_eq!(first["theirs"][0], "let x = \"theirs\";");
+    assert_eq!(first["base"][0], "let x = 1;");
+    assert!(v["hl"].to_string().contains("\"s\""), "theirs string is highlighted: {}", v["hl"]);
+    let (stages, hash) = (v["stages"].as_str().unwrap().to_string(), v["fileHash"].as_str().unwrap().to_string());
+    let body = |choices: &str, stages: &str, hash: &str| format!(r#"{{"root":"r0","path":"f.rs","choices":{choices},"stages":"{stages}","expect":"{hash}"}}"#);
+    // not armed yet (loopback server)
+    assert_eq!(c.post("/api/resolve", &body(r#"["ours","theirs"]"#, &stages, &hash)).status, 403);
+    c.arm();
+    assert_eq!(c.post("/api/resolve", &body(r#"["ours"]"#, &stages, &hash)).status, 400, "one choice per conflict");
+    assert_eq!(c.post("/api/resolve", &body(r#"["ours","nope"]"#, &stages, &hash)).status, 400);
+    assert_eq!(c.post("/api/resolve", &body(r#"["ours","theirs"]"#, &stages, "stale")).status, 409);
+    assert_eq!(c.post("/api/resolve", &body(r#"["ours","theirs"]"#, "a b c", &hash)).status, 409);
+    let r = c.post("/api/resolve", &body(r#"["ours","theirs"]"#, &stages, &hash));
+    assert_eq!(r.status, 200, "{}", r.text());
+    assert_eq!(std::fs::read_to_string(c.dir.join("f.rs")).unwrap(), "fn a() {}\nlet x = 2;\n\n\nlet y = 3;\n");
+    let st = git_out(&c.dir, &["status", "--porcelain"]);
+    assert!(st.contains("M  f.rs") && !st.contains("UU"), "{st}");
+    assert!(c.audit().contains("\"op\":\"resolve\""));
+    // nothing left to show
+    assert_ne!(c.get("/api/conflict?root=r0&path=f.rs").status, 200);
+    c.finish();
+}

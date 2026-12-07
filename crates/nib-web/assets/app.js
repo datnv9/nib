@@ -48,6 +48,7 @@
     tree: (r, p) => '#/tree/' + r + (p ? '/' + encPath(p) : ''),
     file: (r, p, o) => '#/file/' + r + '/' + encPath(p) + qs(o || {}),
     diff: (r, p, o) => '#/diff/' + r + '/' + encPath(p) + qs(o || {}),
+    conflict: (r, p) => '#/conflict/' + r + '/' + encPath(p),
     changes: (r) => '#/changes/' + r,
     log: (r, p) => '#/log/' + r + (p ? '/' + encPath(p) : ''),
     commit: (r, hash) => '#/commit/' + r + '/' + enc(hash),
@@ -219,7 +220,7 @@
   const defRoot = () => S.root || (S.info && S.info.roots[0] && S.info.roots[0].id) || 'r0';
   const rootName = (id) => { const r = S.info && S.info.roots.find((x) => x.id === id); return r ? r.name : id; };
   let renderId = 0;
-  const VIEWS = { home: vHome, tree: vTree, file: vFile, diff: vDiff, changes: vChanges, log: vLog, commit: vCommit, search: vSearch, compare: vCompare, sqlite: vSqliteRoute };
+  const VIEWS = { home: vHome, tree: vTree, file: vFile, diff: vDiff, conflict: vConflict, changes: vChanges, log: vLog, commit: vCommit, search: vSearch, compare: vCompare, sqlite: vSqliteRoute };
 
   async function render() {
     const my = ++renderId;
@@ -1187,6 +1188,90 @@
     return { node, crumbs: [{ label: 'Changes', href: HR.changes(root) }, { label: path || 'Diff' }], title: 'Diff ' + path };
   }
 
+  // ---------- merge conflicts ----------
+  // Same model as the desktop merge view (crate nib-web merge3): ours / base / theirs from the index, cleanly merged
+  // lines in between; the server rebuilds the merge and writes the result (POST /api/resolve), then `git add`.
+  const SIDE = { ours: 'Ours (current branch)', base: 'Base (common ancestor)', theirs: 'Theirs (incoming)' };
+  const CHOICES = [['ours', 'Ours'], ['theirs', 'Theirs'], ['both', 'Both'], ['base', 'Base']];
+  const KEEP = { ours: ['ours'], theirs: ['theirs'], both: ['ours', 'theirs'], base: ['base'] };
+  async function conflictView(root, path, onDone) {
+    const d = await api('/api/conflict', { root, path });
+    const hl = d.hl || [], segs = d.segs || [], count = d.count || 0;
+    const choice = new Array(count).fill(null);
+    const wrapCls = () => 'diff' + (pref('wrap', false) ? ' wrap' : '');
+    const rows = (lines, spans, cls, first) => lines.map((x, i) => h('div', { class: 'dr ' + cls },
+      h('span', { class: 'no', text: first == null ? '' : String(first + i) }), h('span', { class: 'tx' }, paint(x, spans && spans[i]))));
+    const status = h('span', { class: 'note' });
+    const cards = [];
+    let saveBtn = null;
+    const upd = () => {
+      const n = choice.filter((c) => c).length;
+      status.textContent = count + (count === 1 ? ' conflict' : ' conflicts') + ' · ' + n + ' chosen';
+      if (saveBtn) saveBtn.disabled = n !== count;
+    };
+    const choose = (k, c) => {
+      choice[k] = c; const cd = cards[k]; if (!cd) return;
+      for (const [name, b] of cd.btns) b.setAttribute('aria-pressed', String(name === c));
+      for (const [side, el] of cd.sides) el.classList.toggle('off', !!c && !KEEP[c].includes(side));
+      cd.el.classList.toggle('done', !!c); upd();
+    };
+    async function doSave() {
+      if (choice.some((c) => !c)) { toast('Choose a side for every conflict first.'); return; }
+      if (!confirm('Write the merged result to ' + path + ' and mark it resolved (git add)?')) return;
+      const r = await write('/api/resolve', { root, path, choices: choice, stages: d.stages, expect: d.fileHash });
+      if (r) { toast('Resolved: ' + path); onDone && onDone(); }
+    }
+    const out = []; let ln = 1, k = 0;
+    segs.forEach((s, si) => {
+      if (s.c) {
+        const sp = hl[si] || [], n = s.c.length, before = si > 0, after = si < segs.length - 1;
+        const head = before ? Math.min(3, n) : 0, tail = after ? Math.min(3, n - head) : 0, hidden = n - head - tail;
+        if (hidden <= 1) { out.push(h('div', { class: wrapCls() }, rows(s.c, sp, '', ln))); }
+        else {
+          const first = ln;
+          const fold = h('button', { class: 'cfold', type: 'button', text: '⋯ ' + hidden + ' unchanged lines' });
+          const mid = h('div', { hidden: true }, rows(s.c.slice(head, n - tail), sp.slice(head, n - tail), '', first + head));
+          fold.addEventListener('click', () => { mid.hidden = false; fold.remove(); });
+          out.push(h('div', { class: wrapCls() }, rows(s.c.slice(0, head), sp.slice(0, head), '', first), fold, mid, rows(s.c.slice(n - tail), sp.slice(n - tail), '', first + n - tail)));
+        }
+        ln += n; return;
+      }
+      const sp = hl[si] || {}, idx = k++;
+      const part = (side, first) => h('div', { class: 'cfs cf-' + side },
+        h('div', { class: 'cfl', text: SIDE[side] + (s[side].length ? '' : ' · empty') }), h('div', { class: wrapCls() }, rows(s[side], sp[side], 'cl-' + side, first)));
+      const ours = part('ours', ln), theirs = part('theirs', null);
+      const baseIn = part('base', null);
+      const base = h('details', { class: 'cfb' }, h('summary', { text: 'Base (common ancestor) · ' + s.base.length + ' lines' }), baseIn);
+      const btns = editOn() ? CHOICES.map(([name, label]) => [name, h('button', { class: 'btn sm', type: 'button', 'aria-pressed': 'false', onclick: () => choose(idx, choice[idx] === name ? null : name) }, label)]) : [];
+      const el = h('div', { class: 'cf', id: 'cf' + idx },
+        h('div', { class: 'cfh' }, h('strong', { text: 'Conflict ' + (idx + 1) + ' / ' + count }), h('span', { class: 'grow' }), ...btns.map((b) => b[1])),
+        ours, base, theirs);
+      cards.push({ el, btns, sides: [['ours', ours], ['base', baseIn], ['theirs', theirs]] });
+      out.push(el);
+      ln += s.ours.length;
+    });
+    const go = () => { const i = choice.findIndex((c) => !c); const c = cards[i < 0 ? 0 : i]; if (c) c.el.scrollIntoView({ block: 'start' }); };
+    let bar;
+    if (editOn()) {
+      saveBtn = h('button', { class: 'btn sm', type: 'button', onclick: doSave }, 'Save & mark resolved');
+      bar = h('div', { class: 'diffbar cfbar', role: 'toolbar', 'aria-label': 'Conflict actions' }, status,
+        h('button', { class: 'btn sm', type: 'button', onclick: go }, 'Next unresolved'),
+        h('button', { class: 'btn sm', type: 'button', onclick: () => choice.forEach((_, i) => choose(i, 'ours')) }, 'All ours'),
+        h('button', { class: 'btn sm', type: 'button', onclick: () => choice.forEach((_, i) => choose(i, 'theirs')) }, 'All theirs'), saveBtn);
+    } else {
+      bar = h('div', { class: 'diffbar cfbar' }, status, h('span', { class: 'note', text: 'Read-only server: resolve in the desktop app or with git.' }));
+    }
+    upd();
+    return h('div', { class: 'cfv' }, bar, count ? null : h('p', { class: 'pad muted', text: 'No conflict blocks left in the merge: mark it resolved with git add.' }), ...out);
+  }
+  async function vConflict(rt) {
+    const root = rt.root, path = rt.rest;
+    const node = h('div', null, h('h1', { text: path.split('/').pop() || 'Conflict' }),
+      h('div', { class: 'bar' }, h('a', { class: 'btn', href: HR.file(root, path) }, icon('file'), 'Open file'), h('a', { class: 'btn', href: HR.changes(root) }, 'Changes')),
+      await conflictView(root, path, () => { location.hash = HR.changes(root); }));
+    return { node, crumbs: [{ label: 'Changes', href: HR.changes(root) }, { label: path || 'Conflict' }], title: 'Conflict ' + path };
+  }
+
   // ---------- Changes ----------
   async function vChanges(rt) {
     const root = rt.root || defRoot();
@@ -1224,6 +1309,13 @@
         btn.setAttribute('aria-expanded', String(o)); card.classList.toggle('open', o); diffBox.hidden = !o;
         if (o && !loaded) {
           loaded = true;
+          if (it.status === 'U') {
+            const links = h('div', { class: 'pad' }, h('a', { href: HR.file(root, it.path), text: 'Open file' }), ' · ', h('a', { href: HR.conflict(root, it.path), text: 'Full page' }));
+            diffBox.replaceChildren(h('p', { class: 'pad muted', text: 'Loading conflict…' }));
+            try { diffBox.replaceChildren(await conflictView(root, it.path, () => render()), links, nav); applyCodePrefs(); }
+            catch (e) { loaded = false; diffBox.replaceChildren(errorCard(e), links, nav); }
+            return;
+          }
           if (it.nodiff) {
             diffBox.replaceChildren(h('div', { class: 'pad' }, it.status === '?' ? 'New file not yet tracked by git. ' : 'Merge conflict. ', h('a', { href: HR.file(root, it.path), text: 'Open file' })), nav); return;
           }

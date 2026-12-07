@@ -647,6 +647,7 @@ fn route(st: &State, req: &Request, kind: AuthKind) -> Response {
         (true, "/api/log") => api::log(st, req),
         (true, "/api/commit") => api::commit(st, req),
         (true, "/api/compare") => api::compare(st, req),
+        (true, "/api/conflict") => crate::conflict::get(st, req),
         (true, "/api/search") => api::search(st, req),
         (true, "/api/frame-cap") => frames::cap_get(st, req),
         (false, "/api/frame-cap") => frames::cap_post(st, req),
@@ -668,7 +669,7 @@ fn route(st: &State, req: &Request, kind: AuthKind) -> Response {
                 Ok(Response::json(200, &serde_json::json!({ "ok": true })))
             }
         }
-        (_, "/api/info" | "/api/tree" | "/api/file" | "/raw" | "/api/render" | "/api/structured" | "/api/changes" | "/api/diff" | "/api/log" | "/api/commit" | "/api/compare" | "/api/search" | "/api/sqlite/tables" | "/api/sqlite/page" | "/api/sqlite/query" | "/api/preview/open" | "/api/shutdown" | "/api/edit/read" | "/api/arm" | "/api/disarm" | "/api/stage" | "/api/unstage" | "/api/discard" | "/api/save") => {
+        (_, "/api/info" | "/api/tree" | "/api/file" | "/raw" | "/api/render" | "/api/structured" | "/api/changes" | "/api/diff" | "/api/log" | "/api/commit" | "/api/compare" | "/api/search" | "/api/sqlite/tables" | "/api/sqlite/page" | "/api/sqlite/query" | "/api/preview/open" | "/api/shutdown" | "/api/edit/read" | "/api/arm" | "/api/disarm" | "/api/stage" | "/api/unstage" | "/api/discard" | "/api/save" | "/api/conflict" | "/api/resolve") => {
             Err(ApiErr::new(405, "method not allowed"))
         }
         _ => Err(ApiErr::new(404, "not found")),

@@ -6,6 +6,7 @@
 
 mod api;
 mod cli;
+mod conflict;
 mod edit;
 mod frames;
 mod gitx;
