@@ -36,7 +36,21 @@ When you run `nib --install-menu` on Windows 11, nib.exe creates a folder `nib-s
    Open a new terminal afterwards so PATH is re-read. `nib --status` prints the state of the menu, package identity and PATH; `nib --path-status` prints the PATH state only.
 4. Optional portable mode: create an empty file named `nib.portable` (or `portable.flag`) next to `nib.exe`. Settings then live in `nib-data\` next to the exe instead of `%APPDATA%\Nib`.
 
-No registry or file outside the folder is touched unless you run step 3.
+5. Optional, Nib as the default editor for code and text files: `nib --associate` (or Help > Default Editor for Code Files…). See "Default editor" below.
+
+No registry or file outside the folder is touched unless you run step 3 or 5.
+
+## Default editor
+
+`nib --associate` writes, under `HKCU` only (no admin): a ProgID `Nib.<ext>` per type (open command = this `nib.exe`), the type's `OpenWithProgids`, `Applications\nib.exe` and `Software\Nib\Capabilities` + `RegisteredApplications` (so Settings > Default apps lists Nib), and the per-user default of each type (an earlier per-user value is saved in `HKCU\Software\Nib\Previous` and put back by `--unassociate`). The list is `TYPES` in `crates/nib/src/assoc.rs`.
+
+What double-click does afterwards is Windows' decision, and Nib does not work around it:
+- a type no other app claims opens in Nib at once;
+- a type several apps claim shows Windows' "Select an app" box once (pick Nib, Always), after which it opens in Nib;
+- a type you already gave to another app (Windows' `UserChoice`) stays with it until you change it in Settings > Apps > Default apps > Nib (the dialog's "Open Windows Settings" button) or with Open with > Always;
+- never taken: scripts whose registered program runs them (.py, .js, .ps1, .sh, .bat, .cmd, .vbs, .reg...) and browser / Excel / database types (.html, .svg, .csv, .db...); Nib is only added to their Open with list.
+
+`nib --assoc-status` lists each group. Each double-click starts a new Nib window. Moving `nib.exe` breaks the open command: run `nib --associate` again from the new place (or `--unassociate` first).
 
 ## Where data is stored
 
@@ -52,7 +66,7 @@ Settings hold window size, sidebar width, theme, file-list columns, blame toggle
 ## Uninstall
 
 1. `nib uninstall` (asks first; `--yes` for scripts) removes everything nib created or downloaded:
-   - the right-click entry (Windows 11 package, `nib-shell\` and classic keys) and the PATH entry (`--force`: also a registration owned by another copy);
+   - the right-click entry (Windows 11 package, `nib-shell\` and classic keys), the PATH entry and the default-editor file types (`--force`: also a registration owned by another copy);
    - running web servers (stopped);
    - the portable Git (`nib-git\`, `%LOCALAPPDATA%\Nib\git`) and the `nib.portable` / `portable.flag` marker;
    - in `%APPDATA%\Nib`, `%LOCALAPPDATA%\Nib` and `nib-data\`: `settings.ini`, server state files, arm-code files and `audit.log`, then the folder when it is empty. A file nib did not write is kept and reported;
@@ -60,9 +74,9 @@ Settings hold window size, sidebar width, theme, file-list columns, blame toggle
    Git installed with winget is kept (other programs may use it); the command prints `winget uninstall --id Git.Git -e`. `nib --purge` and Help > Delete all data do the same without the question.
 2. Delete `nib.exe`. Nothing else is left.
 
-`nib --uninstall-menu` alone removes only the right-click entry and the PATH entry.
+`nib --uninstall-menu` alone removes only the right-click entry, the PATH entry and the file types.
 
-Individual pieces: `nib --remove-path`, `nib --uninstall-menu`. In the app: hamburger menu > Help > Remove right-click menu / Remove from PATH / Delete all data.
+Individual pieces: `nib --remove-path`, `nib --uninstall-menu`, `nib --unassociate`. In the app: hamburger menu > Help > Remove right-click menu / Remove from PATH / Delete all data.
 
 ## Build from source
 

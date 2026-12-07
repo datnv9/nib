@@ -18,7 +18,7 @@ Usage
   nib stop [--port N]                 stop servers (also: nib serve --stop)
   nib setup git [--winget]            get git if the machine has none: portable Git next to nib.exe
                                       (official MinGit, SHA-256 checked; falls back to winget)
-  nib uninstall [--yes]               remove the right-click menu, the PATH entry and every file Nib
+  nib uninstall [--yes]               remove the right-click menu, the PATH entry, the file types and every file Nib
                                       created or downloaded (data, logs, portable git); only nib.exe stays
   nib --version | help
 
@@ -38,6 +38,9 @@ serve options: --addr IP  --port N  --lan  --tailscale  --ttl 8h  --idle-timeout
 
 PATH setup (user PATH, no admin): nib --add-to-path | --remove-path | --path-status
                nib --install-menu --add-to-path   (also --uninstall-menu, --purge remove the PATH entry)
+Default editor (double-click opens code and text files in Nib; per user, no admin, undone by --unassociate):
+               nib --associate | --unassociate [--force] | --assoc-status
+               Windows lets only you switch a type you gave to another app: Settings > Default apps > Nib.
 
 Security: no terminal, nothing runs; writes are git stage/discard/commit and text saves only (--read-only: none). Every request needs a random
 token (128 bit) printed in the url. By default it listens on 127.0.0.1 only; --lan serves plain HTTP (the token

@@ -1,4 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod assoc;
 mod blame;
 mod branding;
 mod buf;
@@ -55,7 +56,7 @@ const ICON_PNG: &[u8] = include_bytes!("../../../assets/icon/app-44.png");
 #[derive(Clone, Copy, PartialEq)]
 enum Act {
     Sep, Off, OpenFile, OpenFolder, CloseTab, Save, SaveAll, Quit, Find, Replace, FindInFiles, Goto, QuickOpen,
-    CompareFiles, CompareActive, TermToggle, BlameInline, BlameGutter, Col(u8), SplitRight, JoinPane, FocusNext, Theme(Option<bool>), GitChanges, GitRefresh, Install, Remove, Purge, GetGit, About, Share, PathToggle,
+    CompareFiles, CompareActive, TermToggle, BlameInline, BlameGutter, Col(u8), SplitRight, JoinPane, FocusNext, Theme(Option<bool>), GitChanges, GitRefresh, Install, Remove, Purge, GetGit, About, Share, PathToggle, Assoc,
 }
 
 #[derive(Clone)]
@@ -65,7 +66,8 @@ enum Dialog { Msg(String, String), Purge, /// Git is missing: download portable 
     Busy(String, String), /// Confirm opening a link from the preview.
     Link(String), /// Confirm running a page's scripts in the webview preview (tab id).
     Scripts(u64), /// 'Share over web' (see cli.rs).
-    Share(cli::Share) }
+    Share(cli::Share), /// Default-editor result: text, registered, some types picked for another app in Windows.
+    Assoc(String, bool, bool) }
 
 /// What was given on the command line.
 #[derive(Clone)]
@@ -1002,7 +1004,7 @@ impl Nib {
             match (key, d) {
                 (_, Dialog::Busy(..)) => {}
                 ("escape", _) => { self.dialog = None; }
-                ("enter", Dialog::Msg(..)) => { self.dialog = None; }
+                ("enter", Dialog::Msg(..) | Dialog::Assoc(..)) => { self.dialog = None; }
                 _ => {}
             }
             cx.notify();
@@ -1202,6 +1204,7 @@ impl Nib {
             "tcommit" => { self.tedit_commit(cx); return Some(500); }
             "tcancel" => { self.tedit_cancel(); cx.notify(); }
             "tkey" => { self.tree_focus = true; self.find_active = false; self.tree_key(&arg, cx); }
+            "assocdlg" => { let r = assoc::report(); self.dialog = Some(Dialog::Assoc(r.text(), true, r.blocked())); cx.notify(); }
             "dlgok" => { match self.dialog.clone() { Some(Dialog::Trash(p, ..)) => { self.dialog = None; self.trash_run(p, cx); return Some(1200); } Some(Dialog::Msg(..)) => self.dialog = None, Some(Dialog::GetGit) => { self.get_git(false, cx); return Some(500); } _ => {} } cx.notify(); }
             "langmenu" => self.lang_toggle(cx),
             // quick switcher: qs (toggle), qsf:<filter>, qsdown, qsenter
@@ -1222,7 +1225,7 @@ impl Nib {
 compare {:?}
 ", self.selected, self.compare_sel);
                 o += &format!("dialog {}
-", match &self.dialog { Some(Dialog::Msg(t, b)) => format!("msg {t}: {b}"), Some(Dialog::Trash(p, d, n)) => format!("trash {} {d} {n}", p.display()), Some(Dialog::Busy(..)) => "busy".into(), Some(Dialog::Link(u)) => format!("link {u}"), Some(Dialog::GetGit) => "getgit".into(), Some(_) => "other".into(), None => "none".into() });
+", match &self.dialog { Some(Dialog::Msg(t, b)) => format!("msg {t}: {b}"), Some(Dialog::Trash(p, d, n)) => format!("trash {} {d} {n}", p.display()), Some(Dialog::Busy(..)) => "busy".into(), Some(Dialog::Link(u)) => format!("link {u}"), Some(Dialog::GetGit) => "getgit".into(), Some(Dialog::Assoc(b, r, k)) => format!("assoc {r} {k}: {b}"), Some(_) => "other".into(), None => "none".into() });
                 o += &format!("tedit {:?}
 find_inc {}
 term {}
@@ -1304,6 +1307,20 @@ This can take a few seconds.")));
                 work()
             }).await;
             this.update(cx, |n, cx| { n.dialog = Some(Dialog::Msg(title, m)); cx.notify(); }).ok();
+        }).detach();
+    }
+
+    /// Register Nib for the code file types (or remove that) off the UI thread, then show what double-click does now.
+    fn assoc_job(&mut self, remove: bool, cx: &mut Context<Self>) {
+        if matches!(self.dialog, Some(Dialog::Busy(..))) { return; }
+        let title = "Default editor".to_string();
+        self.dialog = Some(Dialog::Busy(title.clone(), if remove { "Removing the file type registrations...".into() } else { "Registering file types...".into() }));
+        cx.spawn(async move |this, cx| {
+            let d = cx.background_spawn(async move {
+                if remove { return Dialog::Msg(title, match assoc::uninstall(false) { Ok(m) | Err(m) => m }); }
+                match assoc::install() { Ok(r) => Dialog::Assoc(r.text(), true, r.blocked()), Err(e) => Dialog::Msg(title, e) }
+            }).await;
+            this.update(cx, |n, cx| { n.dialog = Some(d); cx.notify(); }).ok();
         }).detach();
     }
 
@@ -1483,7 +1500,7 @@ This can take a few seconds.")));
                 ("Toggle line blame (inline)", "", Act::BlameInline, self.blame_inline), ("Toggle blame gutter", "", Act::BlameGutter, self.blame_gutter)],
             4 => vec![(if self.term_open { "Hide Terminal" } else { "Show Terminal" }, "Ctrl+`", Act::TermToggle, false)],
             _ => vec![("Install right-click menu", "", Act::Install, false), ("Remove right-click menu", "", Act::Remove, false),
-                (if cli::path_on_cached() { "Remove from PATH" } else { "Add to PATH" }, "", Act::PathToggle, cli::path_on_cached()), ("Delete all data…", "", Act::Purge, false), ("", "", Act::Sep, false),
+                (if cli::path_on_cached() { "Remove from PATH" } else { "Add to PATH" }, "", Act::PathToggle, cli::path_on_cached()), ("Default Editor for Code Files…", "", Act::Assoc, assoc::registered()), ("Delete all data…", "", Act::Purge, false), ("", "", Act::Sep, false),
                 ("About", "", Act::About, false)].into_iter().chain(nib_web::gitbin::find().is_none().then_some(("Get Git…", "", Act::GetGit, false))).collect(),
         }
     }
@@ -1522,6 +1539,7 @@ This can take a few seconds.")));
 
 {}", sys::menu_status_text()), Err(e) => e }, cx),
             Act::Purge => self.dialog = Some(Dialog::Purge),
+            Act::Assoc => self.assoc_job(false, cx),
             Act::GetGit => self.dialog = Some(Dialog::GetGit),
             Act::Share => self.share_open(),
             Act::PathToggle => self.menu_job_titled("PATH".into(), "Updating the user PATH...", || { let r = if cli::path_on_cached() { sys::path_remove_exe() } else { sys::path_add_exe() }; cli::path_refresh(); match r { Ok(m) | Err(m) => m } }, cx),
@@ -1719,8 +1737,9 @@ This can take a few seconds.")));
         let (title, body, mode) = match d {
             Dialog::Share(_) => unreachable!(),
             Dialog::Msg(t, b) => (t.clone(), b.clone(), 0),
+            Dialog::Assoc(b, ..) => ("Default editor".to_string(), b.clone(), 8),
             Dialog::Busy(t, b) => (t.clone(), b.clone(), 3),
-            Dialog::Purge => (format!("Delete all {} data?", branding::APP_NAME), format!("This removes the right-click menu, the PATH entry, every {} setting and log, running web shares and the portable Git {} downloaded. Only the program file stays. It cannot be undone.", branding::APP_NAME, branding::APP_NAME), 1),
+            Dialog::Purge => (format!("Delete all {} data?", branding::APP_NAME), format!("This removes the right-click menu, the PATH entry, the file types, every {} setting and log, running web shares and the portable Git {} downloaded. Only the program file stays. It cannot be undone.", branding::APP_NAME, branding::APP_NAME), 1),
             Dialog::GetGit => ("Git is not installed".to_string(), format!("{} needs git for changes, diffs, blame and commits.\nDownload portable Git: official MinGit {} (about {} MB) from github.com, SHA-256 checked, unpacked to {}. Nothing is installed system-wide; \"Delete all data\" removes it.\nInstall with winget: Git for Windows for the whole computer (Windows asks for admin rights). Also used when the download fails.",
                 branding::APP_NAME, nib_web::gitbin::MINGIT_VERSION, nib_web::gitbin::download_mb(), nib_web::gitbin::install_target().map(|p| p.display().to_string()).unwrap_or_else(|e| e)), 7),
             Dialog::Trash(path, is_dir, dirty) => (format!("Move '{}' to the Recycle Bin?", name_of(path)),
@@ -1732,6 +1751,11 @@ This can take a few seconds.")));
         };
         let mut row = h_flex().gap_2().justify_end();
         if mode == 3 {
+        } else if mode == 8 {
+            let (reg, blocked) = match &self.dialog { Some(Dialog::Assoc(_, r, b)) => (*r, *b), _ => (false, false) };
+            if reg { row = row.child(small_btn("dl-unassoc", "Undo", false, p).px_3().on_click(cx.listener(|t, _, _, cx| { t.dialog = None; t.assoc_job(true, cx); cx.notify(); }))); }
+            if blocked { row = row.child(small_btn("dl-settings", "Open Windows Settings", false, p).px_3().on_click(cx.listener(|t, _, _, cx| { if !assoc::open_settings() { t.dialog = Some(Dialog::Msg("Default editor".into(), "Could not open Windows Settings.".into())); } cx.notify(); }))); }
+            row = row.child(small_btn("dl-ok", "OK", true, p).px_3().on_click(cx.listener(|t, _, _, cx| { t.dialog = None; cx.notify(); })));
         } else if mode == 7 {
             row = row.child(small_btn("dl-cancel", "Cancel", false, p).px_3().on_click(cx.listener(|t, _, _, cx| { t.dialog = None; cx.notify(); })))
                 .child(small_btn("dl-winget", "Install with winget", false, p).px_3().on_click(cx.listener(|t, _, _, cx| { t.get_git(true, cx); cx.notify(); })))

@@ -534,7 +534,7 @@ pub fn menu_summary() -> String {
         (false, false) => "not installed",
     };
     let wb = win_build();
-    format!("Right-click menu: {mode}\nWindows 11 package: {top}\nClassic keys: {classic}\nWindows build {wb}, Developer Mode {}\nPATH: {}", if dev_mode() { "on" } else { "off" }, path_status())
+    format!("Right-click menu: {mode}\nWindows 11 package: {top}\nClassic keys: {classic}\nWindows build {wb}, Developer Mode {}\nPATH: {}\nDefault editor: {}", if dev_mode() { "on" } else { "off" }, path_status(), crate::assoc::summary())
 }
 
 /// Remove the menu, the PATH entry and every file Nib created or downloaded (data folders, state files, logs, the
@@ -545,6 +545,7 @@ pub fn purge_opt(force: bool) -> Vec<String> {
     let mut out = vec![];
     match uninstall_menu_opt(force) { Ok(m) => out.push(m), Err(e) => out.push(e) }
     match path_remove_exe() { Ok(m) => out.push(m), Err(e) => out.push(e) }
+    match crate::assoc::uninstall(force) { Ok(m) => out.push(m), Err(e) => out.push(e) }
     out.extend(nib_web::cleanup::remove_all().0);
     out
 }
@@ -585,10 +586,10 @@ pub fn attach_console() {
     }
 }
 
-/// Handle `--install-menu | --uninstall-menu | --purge | --status`. Returns true when handled.
+/// Handle `--install-menu | --uninstall-menu | --purge | --status | --associate | --unassociate | --assoc-status`. Returns true when handled.
 pub fn cli(a: &[String]) -> bool {
     let Some(c) = a.get(1).map(String::as_str) else { return false };
-    if !matches!(c, "--install-menu" | "--install" | "--uninstall-menu" | "--uninstall" | "--purge" | "--status" | "--add-to-path" | "--remove-path" | "--path-status") { return false; }
+    if !matches!(c, "--install-menu" | "--install" | "--uninstall-menu" | "--uninstall" | "--purge" | "--status" | "--add-to-path" | "--remove-path" | "--path-status" | "--associate" | "--unassociate" | "--assoc-status") { return false; }
     attach_console();
     let mut code = 0;
     let flag = |f: &str| a.iter().any(|x| x == f);
@@ -596,10 +597,18 @@ pub fn cli(a: &[String]) -> bool {
         "--install-menu" | "--install" => {
             match install_menu() { Ok(m) => println!("{m}"), Err(e) => { println!("{e}"); code = 1 } }
             if flag("--add-to-path") { match path_add_exe() { Ok(m) => println!("{m}"), Err(e) => { println!("{e}"); code = 1 } } }
+            if flag("--associate") { match crate::assoc::install() { Ok(r) => println!("{}", r.text()), Err(e) => { println!("{e}"); code = 1 } } }
         }
         "--uninstall-menu" | "--uninstall" => {
             match uninstall_menu_opt(flag("--force")) { Ok(m) => println!("{m}"), Err(e) => { println!("{e}"); code = 1 } }
             match path_remove_exe() { Ok(m) => println!("{m}"), Err(e) => { println!("{e}"); code = 1 } }
+            match crate::assoc::uninstall(flag("--force")) { Ok(m) => println!("{m}"), Err(e) => { println!("{e}"); code = 1 } }
+        }
+        "--associate" => match crate::assoc::install() { Ok(r) => println!("{}", r.text()), Err(e) => { println!("{e}"); code = 1 } },
+        "--unassociate" => match crate::assoc::uninstall(flag("--force")) { Ok(m) => println!("{m}"), Err(e) => { println!("{e}"); code = 1 } },
+        "--assoc-status" => {
+            println!("Default editor: {}", crate::assoc::summary());
+            if crate::assoc::registered() { println!("{}", crate::assoc::report().text()); }
         }
         "--add-to-path" => match path_add_exe() { Ok(m) => println!("{m}"), Err(e) => { println!("{e}"); code = 1 } },
         "--remove-path" => match path_remove_exe() { Ok(m) => println!("{m}"), Err(e) => { println!("{e}"); code = 1 } },

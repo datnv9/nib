@@ -64,6 +64,7 @@ Terminal
 Windows integration
 - Right-click "Open with Nib" on files and "Open folder in Nib" on folders (Windows 11 top-level menu, classic menu fallback).
 - Optional PATH entry for the current user (no admin).
+- Default editor: `nib --associate` or Help > Default Editor for Code Files… registers about 120 code and text types so double-click opens them in Nib (per user, no admin, `--unassociate` undoes it and restores earlier defaults). Windows keeps the last word: a type you gave to another app, or one several apps claim, is switched by you in Settings > Default apps > Nib or the one-time "Select an app" box. Scripts that run on double-click (.py, .js, .ps1, .bat...) and browser/Excel types stay where they are; Nib is in their Open with list.
 
 Web view (for agents and phones)
 - `nib serve`, `nib preview`, `nib changes`: a web UI over a token-protected server (`--read-only` for view only). See [docs/web-remote.md](docs/web-remote.md).
@@ -130,6 +131,7 @@ serve options: --addr IP  --port N  --lan  --tailscale  --ttl 8h  --idle-timeout
                --token T  --allow-secrets-files  --trust-git  --log FILE
 nib --install-menu | --uninstall-menu | --purge | --status
 nib --add-to-path | --remove-path | --path-status
+nib --associate | --unassociate [--force] | --assoc-status
 ```
 
 Exit codes: 0 ok, 1 error, 2 usage. Machine-readable output: add `--json`.
@@ -167,5 +169,5 @@ MIT, see [LICENSE](LICENSE). Bundled third-party assets keep their own licenses 
 - Tree-sitter highlighting is limited to files of 1 MB or less; larger files use a simpler lexer.
 - Write mode (stage, unstage, discard, commit, edit text files, resolve merge conflicts; never a terminal) is on by default for `nib serve` on localhost and `--tailscale` (`nib preview` / `nib changes` links are read-only unless `--allow-edit`); `--read-only` turns it off and `--lan` is always read-only. The browser must press "Enable editing" and type the arm code that the server prints (`EDIT ENABLED - arm code: XXXX-XXXX`, also in `arm-code-<port>.txt` in the Nib data folder); the code is never sent over HTTP, so the url token alone can only read. With `--tailscale`, your own Tailscale devices (same user per `tailscale whois`, not tagged or shared) need no code, for 30 min without a change / 8 h at most; anyone else needs the code. With the code: 15 min idle, 60 min max from the first arm, one armed session at a time. Every write is logged as a JSON line in `audit.log` in the Nib data folder. `--lan` is plain HTTP.
 - Git features need git. A PC without it: the app offers to download portable Git (official MinGit, SHA-256 checked) into `nib-git\` next to `nib.exe`, or Help > Get Git…, or `nib setup git`; winget (system-wide Git for Windows) is the fallback. Blame and write operations work only in repositories you have marked as trusted in the app.
-- Right-click menu, PATH and "Delete all data" operations touch the registry and user PATH; they are reversible with the matching `--uninstall-menu`, `--remove-path` commands. `nib uninstall` (same as "Delete all data", `--purge`) removes all of it plus every file nib created or downloaded, so only `nib.exe` is left.
+- Right-click menu, PATH, default editor and "Delete all data" operations touch the registry and user PATH; they are reversible with the matching `--uninstall-menu`, `--remove-path`, `--unassociate` commands. `nib uninstall` (same as "Delete all data", `--purge`) removes all of it plus every file nib created or downloaded, so only `nib.exe` is left.
 - Tests were mostly automated plus screenshots on one machine (Windows 11 build 26300). Several dialogs and light-theme screens have not been checked by hand.

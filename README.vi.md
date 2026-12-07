@@ -64,6 +64,7 @@ Terminal
 Tích hợp Windows
 - Chuột phải: "Open with Nib" cho file, "Open folder in Nib" cho thư mục (menu cấp cao nhất của Windows 11, có menu cổ điển dự phòng).
 - Tùy chọn thêm vào PATH của người dùng (không cần admin).
+- Editor mặc định: `nib --associate` hoặc Help > Default Editor for Code Files… đăng ký khoảng 120 loại tệp code/văn bản để nhấp đúp mở thẳng bằng Nib (theo người dùng, không cần admin; `--unassociate` gỡ và trả lại mặc định cũ). Windows giữ quyền quyết định cuối: loại tệp bạn đã chọn app khác, hoặc nhiều app cùng nhận, thì bạn tự chuyển trong Settings > Default apps > Nib hoặc ở hộp "Select an app" hiện một lần. Script chạy khi nhấp đúp (.py, .js, .ps1, .bat...) và loại tệp của trình duyệt/Excel giữ nguyên; Nib chỉ có trong Open with.
 
 Web view (cho agent và điện thoại)
 - `nib serve`, `nib preview`, `nib changes`: giao diện web bảo vệ bằng token (`--read-only` để chỉ xem). Xem [docs/web-remote.md](docs/web-remote.md).
@@ -130,6 +131,7 @@ tùy chọn serve: --addr IP  --port N  --lan  --tailscale  --ttl 8h  --idle-tim
                 --token T  --allow-secrets-files  --trust-git  --log FILE
 nib --install-menu | --uninstall-menu | --purge | --status
 nib --add-to-path | --remove-path | --path-status
+nib --associate | --unassociate [--force] | --assoc-status
 ```
 
 Mã thoát: 0 ok, 1 lỗi, 2 sai cú pháp. Đầu ra cho máy: thêm `--json`.
