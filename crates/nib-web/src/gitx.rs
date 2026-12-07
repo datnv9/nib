@@ -84,7 +84,7 @@ fn filter_overrides(cwd: &Path, trust: Option<&Path>, ceiling: Option<&Path>) ->
 
 #[allow(clippy::too_many_arguments)]
 fn spawn_git(cwd: &Path, trust: Option<&Path>, overrides: &[String], ceiling: Option<&Path>, args: &[&str], timeout: Duration, cap: usize, input: Option<&[u8]>) -> Result<GitOut, String> {
-    let mut cmd = Command::new("git");
+    let mut cmd = Command::new(crate::gitbin::path());
     cmd.arg("--no-pager").arg("--no-optional-locks").arg("--literal-pathspecs");
     let null_file = if cfg!(windows) { "NUL" } else { "/dev/null" };
     for c in [

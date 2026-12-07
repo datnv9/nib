@@ -5,10 +5,12 @@
 //! The GUI app only needs [`cli_main`]. No GUI dependency; works without a desktop session.
 
 mod api;
+pub mod cleanup;
 mod cli;
 mod conflict;
 mod edit;
 mod frames;
+pub mod gitbin;
 mod gitx;
 mod http;
 pub mod merge3;
@@ -18,6 +20,6 @@ mod sys;
 mod synhl;
 mod ui;
 
-pub use cli::{cli_main, parse_args, parse_duration, Opts};
+pub use cli::{ask, cli_main, parse_args, parse_duration, Opts};
 pub use edit::{Edit, OwnerCheck};
 pub use server::{start, Config, Running, State};

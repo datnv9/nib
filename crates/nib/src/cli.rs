@@ -16,6 +16,10 @@ Usage
   nib changes [DIR] [--json]          link to the git changes review of DIR
   nib status [--json]                 list running servers
   nib stop [--port N]                 stop servers (also: nib serve --stop)
+  nib setup git [--winget]            get git if the machine has none: portable Git next to nib.exe
+                                      (official MinGit, SHA-256 checked; falls back to winget)
+  nib uninstall [--yes]               remove the right-click menu, the PATH entry and every file Nib
+                                      created or downloaded (data, logs, portable git); only nib.exe stays
   nib --version | help
 
 Agents: nib help agents                      copy-paste recipes (start here)
@@ -44,7 +48,7 @@ Exit codes: 0 ok, 1 error, 2 usage.
 
 /// Does this command line (program name first) ask for a console command instead of the GUI?
 pub fn is_cli_args(a: &[String]) -> bool {
-    matches!(a.get(1).map(String::as_str), Some("serve" | "preview" | "changes" | "status" | "stop" | "help" | "agents" | "web" | "--help" | "-h" | "--version" | "-V"))
+    matches!(a.get(1).map(String::as_str), Some("serve" | "preview" | "changes" | "status" | "stop" | "help" | "agents" | "web" | "setup" | "uninstall" | "clean" | "--help" | "-h" | "--version" | "-V"))
 }
 
 /// Runs the command, returns the exit code. Output is written to the (possibly redirected) std handles and flushed.
@@ -57,12 +61,33 @@ pub fn run(a: &[String]) -> i32 {
         Some("--version" | "-V") => { println!("{} {}", branding::BIN_NAME, env!("CARGO_PKG_VERSION")); 0 }
         Some("help") if a.len() == 2 => { print!("{HELP}"); 0 }
         Some("--help" | "-h") => { print!("{HELP}"); 0 }
+        Some("uninstall" | "clean") => uninstall(&a[2..]),
         Some("web") => nib_web::cli_main(&a[2..]),
         _ => nib_web::cli_main(&a[1..]),
     };
     let _ = std::io::stdout().flush();
     let _ = std::io::stderr().flush();
     code
+}
+
+/// `nib uninstall`: menu + PATH + every file Nib made (`sys::purge_opt`), after a confirmation.
+fn uninstall(rest: &[String]) -> i32 {
+    let has = |f: &str| rest.iter().any(|x| x == f);
+    if let Some(bad) = rest.iter().find(|x| !matches!(x.as_str(), "--yes" | "-y" | "--force")) {
+        eprintln!("error: unknown option {bad}\n(usage: nib uninstall [--yes] [--force])");
+        return 2;
+    }
+    if !has("--yes") && !has("-y") {
+        let q = format!("Remove the right-click menu, the PATH entry and every file {} created or downloaded (settings, logs, portable git)?", branding::APP_NAME);
+        match nib_web::ask(&q, false) {
+            Some(true) => {}
+            Some(false) => { println!("nothing deleted"); return 1; }
+            None => { eprintln!("error: add --yes to confirm (no interactive console)"); return 2; }
+        }
+    }
+    for l in sys::purge_opt(has("--force")) { println!("{l}"); }
+    println!("Done. Only the program itself is left: delete {} to finish.", sys::exe().display());
+    0
 }
 
 // ---------------------------------------------------------------- PATH state cache (menu label)

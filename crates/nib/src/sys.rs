@@ -31,13 +31,9 @@ pub fn find_exe(name: &str) -> Option<PathBuf> {
         .map(|d| d.join(name)).find(|p| p.is_file())
 }
 
-/// Absolute path of git.exe (PATH minus CWD/exe dir, then the default install location).
-pub fn git_path() -> PathBuf {
-    static G: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    G.get_or_init(|| find_exe("git.exe").unwrap_or_else(|| {
-        PathBuf::from(std::env::var_os("ProgramFiles").unwrap_or_else(|| r"C:\Program Files".into())).join(r"Git\cmd\git.exe")
-    })).clone()
-}
+/// Absolute path of git.exe: PATH (minus CWD / exe dir), the usual install folders, then the portable Git Nib
+/// downloaded (`nib_web::gitbin`, shared with the web view).
+pub fn git_path() -> PathBuf { nib_web::gitbin::path() }
 
 pub fn exe() -> PathBuf { std::env::current_exe().unwrap_or_default() }
 fn exe_dir() -> PathBuf { exe().parent().map(Path::to_path_buf).unwrap_or_default() }
@@ -541,23 +537,15 @@ pub fn menu_summary() -> String {
     format!("Right-click menu: {mode}\nWindows 11 package: {top}\nClassic keys: {classic}\nWindows build {wb}, Developer Mode {}\nPATH: {}", if dev_mode() { "on" } else { "off" }, path_status())
 }
 
-/// Remove menu keys and all data dirs (portable and %APPDATA%). Never touches the exe. Returns what was removed.
+/// Remove the menu, the PATH entry and every file Nib created or downloaded (data folders, state files, logs, the
+/// portable Git, stale temp folders; see `nib_web::cleanup`). Never touches the exe. Returns what was done.
 pub fn purge() -> Vec<String> { purge_opt(false) }
 
 pub fn purge_opt(force: bool) -> Vec<String> {
     let mut out = vec![];
     match uninstall_menu_opt(force) { Ok(m) => out.push(m), Err(e) => out.push(e) }
     match path_remove_exe() { Ok(m) => out.push(m), Err(e) => out.push(e) }
-    let mut dirs = vec![exe_dir().join(branding::DATA_DIR)];
-    if let Some(a) = std::env::var_os("APPDATA") { dirs.push(PathBuf::from(a).join(branding::APP_NAME)); }
-    for d in dirs {
-        if d.exists() {
-            // Only our own file, then the (now empty) directory; a non-empty directory is left alone.
-            let f = d.join("settings.ini");
-            if f.exists() { if let Err(e) = std::fs::remove_file(&f) { out.push(format!("Could not delete {}: {e}", f.display())); continue; } }
-            match std::fs::remove_dir(&d) { Ok(_) => out.push(format!("Deleted {}", d.display())), Err(e) => out.push(format!("Removed settings, kept {} ({e})", d.display())) }
-        }
-    }
+    out.extend(nib_web::cleanup::remove_all().0);
     out
 }
 
@@ -618,7 +606,7 @@ pub fn cli(a: &[String]) -> bool {
         "--path-status" => println!("{}", path_status()),
         "--purge" => {
             for l in purge_opt(flag("--force")) { println!("{l}"); }
-            println!("Nothing else to remove. To uninstall {} completely, delete this file yourself: {}", branding::APP_NAME, exe().display());
+            println!("Only the program itself is left. To uninstall {} completely, delete this file yourself: {}", branding::APP_NAME, exe().display());
         }
         _ => {
             println!("exe:        {}", exe().display());
@@ -627,6 +615,7 @@ pub fn cli(a: &[String]) -> bool {
             println!("identity:   {}", pkg_identity().unwrap_or_else(|| "none".into()));
             for l in menu_summary().lines() { println!("menu:       {l}"); }
             println!("path:       {}", path_status());
+            println!("git:        {}", nib_web::gitbin::describe());
         }
     }
     if code != 0 { std::process::exit(code); }

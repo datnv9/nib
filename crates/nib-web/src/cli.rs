@@ -42,6 +42,12 @@ Let the user change files (stage / discard / commit / save / resolve merge confl
   tagged / shared device) the page asks for the ARM CODE: \"armCode\" in the --json output, also `nib status`.
   Merge conflicts: the conflicted file shows ours / base / theirs per conflict with buttons to keep one side or both.
 
+No git on this PC
+  diff / changes fail with \"git is not installed: run `nib setup git` ...\". Ask the user, then run
+  nib setup git                          portable MinGit next to nib.exe (about 50 MB, SHA-256 checked; --winget: system-wide)
+  nib setup git --status                 which git nib uses
+  Never run `nib uninstall` / `nib --purge` unless the user asks: it deletes every setting, log and the portable Git.
+
 Rules
   - --lan is always read-only.
   - Never put the arm code in the same message, file or chat as the url.
@@ -63,6 +69,11 @@ nib changes [DIR] [--json] [--open-browser]
                                   deep link to the git changes review of DIR (default: current folder)
 nib serve --status [--json]       list running servers
 nib serve --stop [--port N]       stop one (or all) running servers gracefully
+nib setup git [--winget]          get git when the machine has none: portable MinGit next to the exe (official
+                                  zip, SHA-256 checked); falls back to winget (system-wide). --winget: winget only
+nib setup git --status            which git is used
+nib uninstall [--yes]             stop the servers and delete every file Nib created or downloaded (data, logs,
+                                  portable git); only the exe is left
 serve options:
   --addr IP        bind address (non-loopback prints a warning)
   --port N         port (0 = random, default)
@@ -118,6 +129,10 @@ pub struct Opts {
     pub changes: bool,
     pub open_browser: bool,
     pub help: bool,
+    /// `setup git --winget`
+    pub winget: bool,
+    /// `uninstall --yes`
+    pub yes: bool,
 }
 
 impl Opts {
@@ -195,6 +210,8 @@ pub fn parse_args(args: &[String]) -> Result<Opts, String> {
             "--diff" => o.diff = true,
             "--changes" => o.changes = true,
             "--open-browser" => o.open_browser = true,
+            "--winget" => o.winget = true,
+            "--yes" | "-y" => o.yes = true,
             "--help" | "-h" => o.help = true,
             k if k.starts_with("--") => return Err(format!("unknown option {k}")),
             _ => o.pos.push(a.clone()),
@@ -281,6 +298,8 @@ fn run(args: &[String]) -> Result<i32, CliErr> {
         "status" => cmd_status(&o),
         "stop" => cmd_stop(&o),
         "preview" => cmd_preview(&o, args),
+        "setup" => cmd_setup(&o),
+        "uninstall" | "clean" => cmd_uninstall(&o),
         "changes" => {
             let mut o2 = o.clone();
             o2.changes = true;
@@ -291,6 +310,90 @@ fn run(args: &[String]) -> Result<i32, CliErr> {
         }
         other => Err(CliErr::Usage(format!("unknown command '{other}'"))),
     }
+}
+
+// ---------------------------------------------------------------- git setup / uninstall
+
+/// Ask a yes/no question on the console; None when there is no interactive console (agents, pipes).
+pub fn ask(question: &str, default_yes: bool) -> Option<bool> {
+    use std::io::{BufRead, IsTerminal};
+    if !std::io::stderr().is_terminal() {
+        return None;
+    }
+    #[cfg(windows)]
+    let input = std::fs::OpenOptions::new().read(true).write(true).open("CONIN$").ok()?;
+    #[cfg(not(windows))]
+    let input = {
+        if !std::io::stdin().is_terminal() {
+            return None;
+        }
+        std::fs::File::open("/dev/tty").ok()?
+    };
+    eprint!("{question} [{}] ", if default_yes { "Y/n" } else { "y/N" });
+    let _ = std::io::stderr().flush();
+    let mut line = String::new();
+    std::io::BufReader::new(input).read_line(&mut line).ok()?;
+    let a = line.trim().to_lowercase();
+    Some(if a.is_empty() { default_yes } else { a == "y" || a == "yes" })
+}
+
+fn say(m: &str) {
+    eprintln!("{m}");
+}
+
+fn cmd_setup(o: &Opts) -> Result<i32, CliErr> {
+    if o.pos.first().map(String::as_str) != Some("git") || o.pos.len() != 1 {
+        return Err(CliErr::Usage("usage: nib setup git [--winget | --status]".into()));
+    }
+    if o.status {
+        out(&format!("git: {}", crate::gitbin::describe()));
+        return Ok(if crate::gitbin::find().is_some() { 0 } else { 1 });
+    }
+    if !o.winget {
+        if let Some(g) = crate::gitbin::find() {
+            out(&format!("git is already available: {} ({})", g.display(), crate::gitbin::version_of(&g).unwrap_or_else(|e| e)));
+            return Ok(0);
+        }
+    }
+    let g = crate::gitbin::install(&sys::data_dir(), o.winget, &say)?;
+    out(&format!("git: {}", g.display()));
+    Ok(0)
+}
+
+/// When git is missing: offer to get it (interactive console only). Err for commands that cannot work without it.
+fn ensure_git(o: &Opts, needed: bool) -> Result<(), CliErr> {
+    if crate::gitbin::find().is_some() {
+        return Ok(());
+    }
+    let q = format!("Git is not installed. Download portable Git ({} MB) next to nib.exe?", crate::gitbin::download_mb());
+    if !o.json && ask(&q, true) == Some(true) {
+        return crate::gitbin::install(&sys::data_dir(), false, &say).map(|_| ()).map_err(CliErr::Fail);
+    }
+    if needed {
+        return Err(CliErr::Fail(crate::gitbin::MISSING_HINT.into()));
+    }
+    eprintln!("note: {} (git features are off until then)", crate::gitbin::MISSING_HINT);
+    Ok(())
+}
+
+fn cmd_uninstall(o: &Opts) -> Result<i32, CliErr> {
+    if !o.yes {
+        match ask("Delete every file Nib created or downloaded (settings, logs, portable git) and stop its servers?", false) {
+            Some(true) => {}
+            Some(false) => {
+                out("nothing deleted");
+                return Ok(1);
+            }
+            None => return Err(CliErr::Usage("add --yes to confirm (no interactive console)".into())),
+        }
+    }
+    let (lines, ok) = crate::cleanup::remove_all();
+    for l in &lines {
+        out(l);
+    }
+    let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
+    out(&format!("Done. Only the program itself is left: delete {exe} to finish."));
+    Ok(if ok { 0 } else { 1 })
 }
 
 // ---------------------------------------------------------------- state files
@@ -661,6 +764,7 @@ fn cmd_serve(o: &Opts, raw: &[String]) -> Result<i32, CliErr> {
             return Err(CliErr::Fail(format!("not a folder: {p}")));
         }
     }
+    ensure_git(o, false)?;
     let env_token = std::env::var("NIB_WEB_TOKEN").ok().filter(|t| valid_token(t));
     std::env::remove_var("NIB_WEB_TOKEN"); // never inherited by git/tailscale/browser children
     let token = match (&o.token, env_token) {
@@ -771,7 +875,27 @@ fn cmd_stop(o: &Opts) -> Result<i32, CliErr> {
         return Ok(0);
     }
     let mut failed = false;
-    for s in targets {
+    for line in stop_servers(&targets) {
+        match line {
+            Ok(m) => out(&m),
+            Err(m) => {
+                failed = true;
+                eprintln!("error: {m}");
+            }
+        }
+    }
+    Ok(if failed { 1 } else { 0 })
+}
+
+/// Every live server whose state file is in `dir` (used by `uninstall`): one line per server.
+pub(crate) fn stop_all_in(dir: &Path) -> Vec<Result<String, String>> {
+    let all = live_servers(dir, false);
+    stop_servers(&all.iter().collect::<Vec<_>>())
+}
+
+fn stop_servers(targets: &[&StateInfo]) -> Vec<Result<String, String>> {
+    let mut lines = vec![];
+    for s in targets.iter().copied() {
         let r = http::client_request(s.connect_addr(), "POST", "/api/shutdown", &s.host_header(), Some(&s.token), Some("{}"), Duration::from_secs(5));
         let accepted = matches!(r, Ok((200, _)));
         let start = Instant::now();
@@ -780,13 +904,12 @@ fn cmd_stop(o: &Opts) -> Result<i32, CliErr> {
         }
         if !sys::pid_alive(s.pid) {
             let _ = std::fs::remove_file(&s.path);
-            out(&format!("stopped: port {}", s.port));
+            lines.push(Ok(format!("stopped: port {}", s.port)));
         } else {
-            failed = true;
-            eprintln!("error: server on port {} did not stop ({})", s.port, if accepted { "still shutting down" } else { "shutdown request refused" });
+            lines.push(Err(format!("server on port {} did not stop ({})", s.port, if accepted { "still shutting down" } else { "shutdown request refused" })));
         }
     }
-    Ok(if failed { 1 } else { 0 })
+    lines
 }
 
 // ---------------------------------------------------------------- preview / changes
@@ -841,6 +964,7 @@ fn cmd_preview(o: &Opts, raw: &[String]) -> Result<i32, CliErr> {
     if o.pos.len() != 1 {
         return Err(CliErr::Usage(format!("{} needs exactly one PATH", o.cmd)));
     }
+    ensure_git(o, o.diff || o.changes)?;
     let given = Path::new(&o.pos[0]);
     // the file itself may be gone for --diff; then use its folder
     let target = match sec::canonical(given) {

@@ -55,11 +55,12 @@ const ICON_PNG: &[u8] = include_bytes!("../../../assets/icon/app-44.png");
 #[derive(Clone, Copy, PartialEq)]
 enum Act {
     Sep, Off, OpenFile, OpenFolder, CloseTab, Save, SaveAll, Quit, Find, Replace, FindInFiles, Goto, QuickOpen,
-    CompareFiles, CompareActive, TermToggle, BlameInline, BlameGutter, Col(u8), SplitRight, JoinPane, FocusNext, Theme(Option<bool>), GitChanges, GitRefresh, Install, Remove, Purge, About, Share, PathToggle,
+    CompareFiles, CompareActive, TermToggle, BlameInline, BlameGutter, Col(u8), SplitRight, JoinPane, FocusNext, Theme(Option<bool>), GitChanges, GitRefresh, Install, Remove, Purge, GetGit, About, Share, PathToggle,
 }
 
 #[derive(Clone)]
-enum Dialog { Msg(String, String), Purge, Discard(String, git::Kind), /// Move to Recycle Bin: path, is_dir, open tabs with unsaved changes inside it.
+enum Dialog { Msg(String, String), Purge, /// Git is missing: download portable Git / winget.
+    GetGit, Discard(String, git::Kind), /// Move to Recycle Bin: path, is_dir, open tabs with unsaved changes inside it.
     Trash(PathBuf, bool, usize), /// Background job running; no buttons, swallows keys.
     Busy(String, String), /// Confirm opening a link from the preview.
     Link(String), /// Confirm running a page's scripts in the webview preview (tab id).
@@ -205,6 +206,8 @@ struct Nib {
     git_busy: bool,
     git_again: bool,
     git_err: Option<String>,
+    /// The "Git is not installed" dialog was shown once this session (not again on every refresh).
+    git_offered: bool,
     sel_change: Option<(String, git::Kind)>,
     term: Option<term::TermPanel>,
     term_open: bool,
@@ -292,7 +295,7 @@ impl Nib {
                 use_ignore: saved.search_use_ignore, show_filters: false,
             },
             find_open: false, side_search: false, find_active: false, confirm: None, quit_confirm: false, conflict: None, tab_seq: 0,
-            side_changes: false, git_root: None, git_trust: None, git_op_err: None, changes: vec![], sel_dir: Default::default(), deco: Default::default(), dots: Default::default(), ch_coll: 0, crows: vec![], changes_scroll: UniformListScrollHandle::new(), git_busy: false, git_again: false, git_err: None, sel_change: None,
+            side_changes: false, git_root: None, git_trust: None, git_op_err: None, changes: vec![], sel_dir: Default::default(), deco: Default::default(), dots: Default::default(), ch_coll: 0, crows: vec![], changes_scroll: UniformListScrollHandle::new(), git_busy: false, git_again: false, git_err: None, git_offered: false, sel_change: None,
             term: None, term_open: false, term_focus: false, term_h: 260.0, term_drag: false, term_sel: false, term_seq: 0, tcw: 7.8, vp_w: 0.0, term_bounds: Rc::new(Cell::new(Bounds::default())),
             pref: saved.dark, saved: saved.clone(), vp_h: 0.0, theme_touched: false, menu: None, menu_b: (0..MENUS.len()).map(|_| Rc::new(Cell::new(Bounds::default()))).collect(), dialog: None,
             icon: Arc::new(Image::from_bytes(ImageFormat::Png, ICON_PNG.to_vec())), last_title: String::new(), purged: false,
@@ -1199,7 +1202,7 @@ impl Nib {
             "tcommit" => { self.tedit_commit(cx); return Some(500); }
             "tcancel" => { self.tedit_cancel(); cx.notify(); }
             "tkey" => { self.tree_focus = true; self.find_active = false; self.tree_key(&arg, cx); }
-            "dlgok" => { match self.dialog.clone() { Some(Dialog::Trash(p, ..)) => { self.dialog = None; self.trash_run(p, cx); return Some(1200); } Some(Dialog::Msg(..)) => self.dialog = None, _ => {} } cx.notify(); }
+            "dlgok" => { match self.dialog.clone() { Some(Dialog::Trash(p, ..)) => { self.dialog = None; self.trash_run(p, cx); return Some(1200); } Some(Dialog::Msg(..)) => self.dialog = None, Some(Dialog::GetGit) => { self.get_git(false, cx); return Some(500); } _ => {} } cx.notify(); }
             "langmenu" => self.lang_toggle(cx),
             // quick switcher: qs (toggle), qsf:<filter>, qsdown, qsenter
             "qs" => self.qs_toggle(cx),
@@ -1219,7 +1222,7 @@ impl Nib {
 compare {:?}
 ", self.selected, self.compare_sel);
                 o += &format!("dialog {}
-", match &self.dialog { Some(Dialog::Msg(t, b)) => format!("msg {t}: {b}"), Some(Dialog::Trash(p, d, n)) => format!("trash {} {d} {n}", p.display()), Some(Dialog::Busy(..)) => "busy".into(), Some(Dialog::Link(u)) => format!("link {u}"), Some(_) => "other".into(), None => "none".into() });
+", match &self.dialog { Some(Dialog::Msg(t, b)) => format!("msg {t}: {b}"), Some(Dialog::Trash(p, d, n)) => format!("trash {} {d} {n}", p.display()), Some(Dialog::Busy(..)) => "busy".into(), Some(Dialog::Link(u)) => format!("link {u}"), Some(Dialog::GetGit) => "getgit".into(), Some(_) => "other".into(), None => "none".into() });
                 o += &format!("tedit {:?}
 find_inc {}
 term {}
@@ -1301,6 +1304,22 @@ This can take a few seconds.")));
                 work()
             }).await;
             this.update(cx, |n, cx| { n.dialog = Some(Dialog::Msg(title, m)); cx.notify(); }).ok();
+        }).detach();
+    }
+
+    /// Get git (portable MinGit, or winget) off the UI thread, then reload the changes.
+    fn get_git(&mut self, winget: bool, cx: &mut Context<Self>) {
+        self.dialog = Some(Dialog::Busy("Git".into(), format!("{}\nThis can take a minute.", if winget { "Installing Git for Windows with winget..." } else { "Downloading portable Git..." })));
+        let data = sys::data_dir();
+        cx.spawn(async move |this, cx| {
+            let m = cx.background_spawn(async move {
+                let log = std::sync::Mutex::new(Vec::<String>::new());
+                let r = nib_web::gitbin::install(&data, winget, &|m| log.lock().unwrap_or_else(|e| e.into_inner()).push(m.to_string()));
+                let mut lines = log.into_inner().unwrap_or_else(|e| e.into_inner());
+                match r { Ok(p) => lines.push(format!("Git is ready: {}", p.display())), Err(e) => lines.push(format!("Git was not installed: {e}")) }
+                lines.join("\n")
+            }).await;
+            this.update(cx, |n, cx| { n.dialog = Some(Dialog::Msg("Git".into(), m)); n.git_err = None; n.refresh_git(cx); cx.notify(); }).ok();
         }).detach();
     }
 
@@ -1465,7 +1484,7 @@ This can take a few seconds.")));
             4 => vec![(if self.term_open { "Hide Terminal" } else { "Show Terminal" }, "Ctrl+`", Act::TermToggle, false)],
             _ => vec![("Install right-click menu", "", Act::Install, false), ("Remove right-click menu", "", Act::Remove, false),
                 (if cli::path_on_cached() { "Remove from PATH" } else { "Add to PATH" }, "", Act::PathToggle, cli::path_on_cached()), ("Delete all data…", "", Act::Purge, false), ("", "", Act::Sep, false),
-                ("About", "", Act::About, false)],
+                ("About", "", Act::About, false)].into_iter().chain(nib_web::gitbin::find().is_none().then_some(("Get Git…", "", Act::GetGit, false))).collect(),
         }
     }
 
@@ -1503,6 +1522,7 @@ This can take a few seconds.")));
 
 {}", sys::menu_status_text()), Err(e) => e }, cx),
             Act::Purge => self.dialog = Some(Dialog::Purge),
+            Act::GetGit => self.dialog = Some(Dialog::GetGit),
             Act::Share => self.share_open(),
             Act::PathToggle => self.menu_job_titled("PATH".into(), "Updating the user PATH...", || { let r = if cli::path_on_cached() { sys::path_remove_exe() } else { sys::path_add_exe() }; cli::path_refresh(); match r { Ok(m) | Err(m) => m } }, cx),
             Act::About => self.menu_job_titled(format!("About {}", branding::APP_NAME), "Reading status...", || format!("{} {} - tiny code editor
@@ -1515,7 +1535,7 @@ This can take a few seconds.")));
 
     fn do_purge(&mut self) {
         self.purged = true;
-        let m = format!("{}\nClose {}; delete the exe yourself to uninstall.", sys::purge().join("\n"), branding::APP_NAME);
+        let m = format!("{}\nOnly the program itself is left: close {} and delete {} to finish.", sys::purge().join("\n"), branding::APP_NAME, sys::exe().display());
         self.dialog = Some(Dialog::Msg("Data deleted".into(), m));
     }
 
@@ -1700,7 +1720,9 @@ This can take a few seconds.")));
             Dialog::Share(_) => unreachable!(),
             Dialog::Msg(t, b) => (t.clone(), b.clone(), 0),
             Dialog::Busy(t, b) => (t.clone(), b.clone(), 3),
-            Dialog::Purge => (format!("Delete all {} data?", branding::APP_NAME), format!("This removes the right-click menu and every {} setting. It cannot be undone.", branding::APP_NAME), 1),
+            Dialog::Purge => (format!("Delete all {} data?", branding::APP_NAME), format!("This removes the right-click menu, the PATH entry, every {} setting and log, running web shares and the portable Git {} downloaded. Only the program file stays. It cannot be undone.", branding::APP_NAME, branding::APP_NAME), 1),
+            Dialog::GetGit => ("Git is not installed".to_string(), format!("{} needs git for changes, diffs, blame and commits.\nDownload portable Git: official MinGit {} (about {} MB) from github.com, SHA-256 checked, unpacked to {}. Nothing is installed system-wide; \"Delete all data\" removes it.\nInstall with winget: Git for Windows for the whole computer (Windows asks for admin rights). Also used when the download fails.",
+                branding::APP_NAME, nib_web::gitbin::MINGIT_VERSION, nib_web::gitbin::download_mb(), nib_web::gitbin::install_target().map(|p| p.display().to_string()).unwrap_or_else(|e| e)), 7),
             Dialog::Trash(path, is_dir, dirty) => (format!("Move '{}' to the Recycle Bin?", name_of(path)),
                 format!("{}\nYou can restore it from the Recycle Bin.{}", if *is_dir { "The folder and everything in it will be moved." } else { "The file will be moved." },
                     if *dirty > 0 { format!("\n{dirty} open tab{} with unsaved changes will be closed and those changes lost.", if *dirty == 1 { "" } else { "s" }) } else { String::new() }), 4),
@@ -1710,6 +1732,10 @@ This can take a few seconds.")));
         };
         let mut row = h_flex().gap_2().justify_end();
         if mode == 3 {
+        } else if mode == 7 {
+            row = row.child(small_btn("dl-cancel", "Cancel", false, p).px_3().on_click(cx.listener(|t, _, _, cx| { t.dialog = None; cx.notify(); })))
+                .child(small_btn("dl-winget", "Install with winget", false, p).px_3().on_click(cx.listener(|t, _, _, cx| { t.get_git(true, cx); cx.notify(); })))
+                .child(small_btn("dl-ok", "Download portable Git", true, p).px_3().on_click(cx.listener(|t, _, _, cx| { t.get_git(false, cx); cx.notify(); })));
         } else if mode != 0 {
             row = row.child(small_btn("dl-cancel", "Cancel", false, p).px_3().on_click(cx.listener(|t, _, _, cx| { t.dialog = None; cx.notify(); })))
                 .child(small_btn("dl-ok", match mode { 1 => "Delete all data", 4 => "Move to Recycle Bin", 5 => "Open", 6 => "Run scripts", _ => "Discard" }, true, p).px_3().on_click(cx.listener(|t, _, _, cx| {
@@ -2179,8 +2205,9 @@ fn main() {
         return;
     }
     #[cfg(feature = "testhooks")]
-    if std::path::Path::new("nib-test-ident").is_dir() {
-        let f = format!("nib-test-ident/ident-{}.txt", std::process::id());
+    if let Some(dir) = std::env::var_os("NIB_TEST_IDENT_DIR").filter(|d| std::path::Path::new(d).is_dir()) {
+        // Test-only: record how the process was started (shell-extension tests set NIB_TEST_IDENT_DIR).
+        let f = std::path::Path::new(&dir).join(format!("ident-{}.txt", std::process::id()));
         let _ = std::fs::write(f, format!("pid={}\nidentity={}\ncwd={}\nargs={:?}\n", std::process::id(), sys::pkg_identity().unwrap_or_else(|| "none".into()), std::env::current_dir().unwrap_or_default().display(), &a[1..]));
     }
     // Several paths (Explorer multi-select): the first folder is the root, files open as tabs; with no folder the first

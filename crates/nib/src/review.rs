@@ -137,7 +137,14 @@ impl Nib {
             let r = cx.background_spawn(async move { git::status(&repo).map(|v| { let (d, o) = build_deco(&v); (v, d, o) }) }).await;
             this.update(cx, |t, cx| {
                 t.git_busy = false;
-                match r { Ok((v, d, o)) => { t.set_changes(v, d, o); t.git_err = None; } Err(e) => t.git_err = Some(e) }
+                match r {
+                    Ok((v, d, o)) => { t.set_changes(v, d, o); t.git_err = None; }
+                    Err(_) if nib_web::gitbin::find().is_none() => {
+                        t.git_err = Some("Git is not installed. Click here to get it.".into());
+                        if !t.git_offered && t.dialog.is_none() { t.git_offered = true; t.dialog = Some(crate::Dialog::GetGit); }
+                    }
+                    Err(e) => t.git_err = Some(e),
+                }
                 if t.git_again { t.git_again = false; t.refresh_git(cx); }
                 cx.notify();
             }).ok();
@@ -317,6 +324,10 @@ impl Nib {
         }
         if self.changes.is_empty() {
             let msg = self.git_err.clone().unwrap_or_else(|| if self.git_busy { "Loading…".into() } else { "No changes".into() });
+            if self.git_err.is_some() && nib_web::gitbin::find().is_none() {
+                return div().child(div().id("git-missing").px_3().text_sm().text_color(p.fg_dim).cursor_pointer().child(msg)
+                    .on_click(cx.listener(|this, _, _, cx| { this.dialog = Some(crate::Dialog::GetGit); cx.notify(); })));
+            }
             return div().px_3().text_sm().text_color(p.fg_dim).child(msg);
         }
         let dark = self.mode.is_dark();
