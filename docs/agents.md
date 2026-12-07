@@ -32,6 +32,12 @@ Let the user change files (stage / discard / commit / save / resolve merge confl
   tagged / shared device) the page asks for the ARM CODE: "armCode" in the --json output, also `nib status`.
   Merge conflicts: the conflicted file shows ours / base / theirs per conflict with buttons to keep one side or both.
 
+No git on this PC
+  diff / changes fail with "git is not installed: run `nib setup git` ...". Ask the user, then run
+  nib setup git                          portable MinGit next to nib.exe (about 50 MB, SHA-256 checked; --winget: system-wide)
+  nib setup git --status                 which git nib uses
+  Never run `nib uninstall` / `nib --purge` unless the user asks: it deletes every setting, log and the portable Git.
+
 Rules
   - --lan is always read-only.
   - Never put the arm code in the same message, file or chat as the url.

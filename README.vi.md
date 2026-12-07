@@ -123,6 +123,8 @@ nib preview PATH [--line N] [--diff] [--changes] [--json]
 nib changes [DIR] [--json]          link review thay đổi git của DIR
 nib status [--json]                 liệt kê server đang chạy
 nib stop [--port N]                 dừng server (hoặc: nib serve --stop)
+nib setup git [--winget | --status] lấy git khi máy chưa có (MinGit portable cạnh nib.exe)
+nib uninstall [--yes]               gỡ menu, PATH và mọi tệp nib tạo ra; chỉ còn nib.exe
 nib --version | help
 tùy chọn serve: --addr IP  --port N  --lan  --tailscale  --ttl 8h  --idle-timeout D  --background  --json
                 --token T  --allow-secrets-files  --trust-git  --log FILE
@@ -164,6 +166,6 @@ MIT, xem [LICENSE](LICENSE). Tài sản của bên thứ ba giữ giấy phép r
 - Editor cơ bản: không multi-cursor, không code folding, không autocomplete, không LSP, không kiểm tra chính tả.
 - Tô màu tree-sitter chỉ cho file tối đa 1 MB; file lớn hơn dùng lexer đơn giản.
 - Chế độ ghi (stage, unstage, discard, commit, sửa file văn bản, giải xung đột merge; không bao giờ có terminal) bật mặc định với `nib serve` trên localhost và `--tailscale` (link `nib preview` / `nib changes` chỉ đọc, trừ khi thêm `--allow-edit`); `--read-only` để tắt, `--lan` luôn chỉ đọc. Trình duyệt phải bấm "Enable editing" rồi nhập mã arm mà server in ra (`EDIT ENABLED - arm code: XXXX-XXXX`, cũng nằm trong `arm-code-<port>.txt` ở thư mục dữ liệu của Nib); mã không bao giờ gửi qua HTTP nên token trong link chỉ đọc được. Với `--tailscale`, thiết bị Tailscale của chính bạn (cùng người dùng theo `tailscale whois`, không gắn tag, không được chia sẻ vào) không cần mã, trong 30 phút không thao tác / tối đa 8 giờ; người khác vẫn cần mã. Khi dùng mã: 15 phút không thao tác, tối đa 60 phút tính từ lần arm đầu tiên, mỗi lúc chỉ một phiên được arm. Mọi thao tác ghi được ghi thành một dòng JSON vào `audit.log` trong thư mục dữ liệu của Nib. `--lan` là HTTP thường.
-- Tính năng git cần `git` trong PATH; blame và thao tác ghi chỉ hoạt động trong repo bạn đã đánh dấu tin cậy trong app.
-- Menu chuột phải, PATH và "Delete all data" ghi registry và PATH người dùng; hoàn tác được bằng `--uninstall-menu`, `--remove-path`, `--purge`.
+- Tính năng git cần git. Máy chưa có: app đề nghị tải Git portable (MinGit chính thức, kiểm SHA-256) vào `nib-git\` cạnh `nib.exe`, hoặc Help > Get Git…, hoặc `nib setup git`; dự phòng là winget (Git for Windows cho cả máy). Blame và thao tác ghi chỉ hoạt động trong repo bạn đã đánh dấu tin cậy trong app.
+- Menu chuột phải, PATH và "Delete all data" ghi registry và PATH người dùng; hoàn tác được bằng `--uninstall-menu`, `--remove-path`. `nib uninstall` (giống "Delete all data", `--purge`) gỡ hết những thứ đó cùng mọi tệp nib tạo hoặc tải về, chỉ còn `nib.exe`.
 - Kiểm thử chủ yếu tự động kèm ảnh chụp trên một máy (Windows 11 build 26300). Một số hộp thoại và màn hình giao diện sáng chưa được kiểm tay.

@@ -22,7 +22,7 @@ When you run `nib --install-menu` on Windows 11, nib.exe creates a folder `nib-s
 - No Visual C++ Redistributable: the C runtime is linked statically (`.cargo/config.toml`, `+crt-static`), so a clean Windows PC is enough.
 - Other system DLLs it imports (all part of Windows): d3d11, dxgi, dcomp, dwrite, dwmapi, icuuc, uiautomationcore, comctl32 and similar. A GPU or the Windows software renderer (WARP) with DirectX 11 is needed.
 - WebView2 Runtime, only for HTML and Mermaid preview in the desktop app. It is preinstalled on Windows 11 and on current Windows 10 with Microsoft Edge. It is probed on first use, not at startup. Without it, only those previews are unavailable.
-- `git` on PATH for the Changes, diff and blame features.
+- git for the Changes, diff and blame features. Nib uses, in order: `git.exe` on PATH, `%ProgramFiles%\Git`, `%LOCALAPPDATA%\Programs\Git`, then a portable Git it downloaded itself. Without any, the app (when a repository is opened, or Help > Get Git…) and `nib setup git` download the official MinGit (version pinned in `crates/nib-web/src/gitbin.rs`, about 52 MB, SHA-256 checked, fetched with the Windows `curl.exe` and unpacked with `tar.exe`) into `nib-git\` next to `nib.exe`, or `%LOCALAPPDATA%\Nib\git` when that folder is not writable. If the download fails, or with `--winget`, it installs Git for Windows system-wide with winget (Windows asks for admin). `nib changes` / `nib serve` in a console ask before downloading; from a script or agent they print the hint instead. `nib setup git --status` shows which git is used.
 - For the Windows 11 top-level right-click entry: Developer Mode turned on (Settings > System > For developers). No admin rights and no certificate are needed.
 
 ## Install on another PC (portable copy)
@@ -45,13 +45,22 @@ No registry or file outside the folder is touched unless you run step 3.
 | Installed (default) | `%APPDATA%\Nib\settings.ini` | the same data directory when started from the app; the standalone `nib-web.exe` uses `%LOCALAPPDATA%\Nib` unless `NIB_DATA_DIR` is set (not verified for every launch path) |
 | Portable (marker file next to exe) | `<exe folder>\nib-data\settings.ini` | `<exe folder>\nib-data\` |
 
+The downloaded Git lives in `nib-git\` next to the exe (or `%LOCALAPPDATA%\Nib\git`).
+
 Settings hold window size, sidebar width, theme, file-list columns, blame toggles and search include/exclude. Server state files contain the bearer token and are restricted to your user account. The WebView2 preview uses a temporary data folder.
 
 ## Uninstall
 
-1. `nib --uninstall-menu` removes the right-click entry (both the Windows 11 package and classic keys) and the PATH entry. Add `--force` to remove a registration owned by another copy.
-2. `nib --purge` does the above and also deletes `settings.ini` and its folder (only our file, only an empty folder). It prints a reminder that the exe itself must be deleted by you.
-3. Delete `nib.exe` (and `nib-shell\` if it is still there).
+1. `nib uninstall` (asks first; `--yes` for scripts) removes everything nib created or downloaded:
+   - the right-click entry (Windows 11 package, `nib-shell\` and classic keys) and the PATH entry (`--force`: also a registration owned by another copy);
+   - running web servers (stopped);
+   - the portable Git (`nib-git\`, `%LOCALAPPDATA%\Nib\git`) and the `nib.portable` / `portable.flag` marker;
+   - in `%APPDATA%\Nib`, `%LOCALAPPDATA%\Nib` and `nib-data\`: `settings.ini`, server state files, arm-code files and `audit.log`, then the folder when it is empty. A file nib did not write is kept and reported;
+   - WebView2 temp folders of closed nib windows.
+   Git installed with winget is kept (other programs may use it); the command prints `winget uninstall --id Git.Git -e`. `nib --purge` and Help > Delete all data do the same without the question.
+2. Delete `nib.exe`. Nothing else is left.
+
+`nib --uninstall-menu` alone removes only the right-click entry and the PATH entry.
 
 Individual pieces: `nib --remove-path`, `nib --uninstall-menu`. In the app: hamburger menu > Help > Remove right-click menu / Remove from PATH / Delete all data.
 

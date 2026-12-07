@@ -123,6 +123,8 @@ nib preview PATH [--line N] [--diff] [--changes] [--json]
 nib changes [DIR] [--json]          link to the git changes review of DIR
 nib status [--json]                 list running servers
 nib stop [--port N]                 stop servers (also: nib serve --stop)
+nib setup git [--winget | --status] get git when the PC has none (portable MinGit next to nib.exe)
+nib uninstall [--yes]               remove menu, PATH entry and every file nib made; only nib.exe stays
 nib --version | help
 serve options: --addr IP  --port N  --lan  --tailscale  --ttl 8h  --idle-timeout D  --background  --json
                --token T  --allow-secrets-files  --trust-git  --log FILE
@@ -164,6 +166,6 @@ MIT, see [LICENSE](LICENSE). Bundled third-party assets keep their own licenses 
 - Basic editor: no multi-cursor, no code folding, no completion, no LSP, no spell check.
 - Tree-sitter highlighting is limited to files of 1 MB or less; larger files use a simpler lexer.
 - Write mode (stage, unstage, discard, commit, edit text files, resolve merge conflicts; never a terminal) is on by default for `nib serve` on localhost and `--tailscale` (`nib preview` / `nib changes` links are read-only unless `--allow-edit`); `--read-only` turns it off and `--lan` is always read-only. The browser must press "Enable editing" and type the arm code that the server prints (`EDIT ENABLED - arm code: XXXX-XXXX`, also in `arm-code-<port>.txt` in the Nib data folder); the code is never sent over HTTP, so the url token alone can only read. With `--tailscale`, your own Tailscale devices (same user per `tailscale whois`, not tagged or shared) need no code, for 30 min without a change / 8 h at most; anyone else needs the code. With the code: 15 min idle, 60 min max from the first arm, one armed session at a time. Every write is logged as a JSON line in `audit.log` in the Nib data folder. `--lan` is plain HTTP.
-- Git features need `git` on PATH; blame and write operations work only in repositories you have marked as trusted in the app.
-- Right-click menu, PATH and "Delete all data" operations touch the registry and user PATH; they are reversible with the matching `--uninstall-menu`, `--remove-path`, `--purge` commands.
+- Git features need git. A PC without it: the app offers to download portable Git (official MinGit, SHA-256 checked) into `nib-git\` next to `nib.exe`, or Help > Get Git…, or `nib setup git`; winget (system-wide Git for Windows) is the fallback. Blame and write operations work only in repositories you have marked as trusted in the app.
+- Right-click menu, PATH and "Delete all data" operations touch the registry and user PATH; they are reversible with the matching `--uninstall-menu`, `--remove-path` commands. `nib uninstall` (same as "Delete all data", `--purge`) removes all of it plus every file nib created or downloaded, so only `nib.exe` is left.
 - Tests were mostly automated plus screenshots on one machine (Windows 11 build 26300). Several dialogs and light-theme screens have not been checked by hand.
