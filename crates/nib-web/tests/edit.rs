@@ -866,6 +866,116 @@ fn file_hash_goes_through_confinement_and_is_capped() {
     let _ = std::fs::remove_dir_all(&outside);
 }
 
+#[test]
+fn write_mode_is_the_serve_default_except_lan_and_read_only() {
+    let a = |v: &[&str]| nib_web::parse_args(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+    assert!(a(&["serve"]).unwrap().allow_edit, "serve on localhost: on by default");
+    assert!(a(&["serve", "--tailscale"]).unwrap().allow_edit, "serve on tailscale: on by default");
+    assert!(!a(&["changes", "--tailscale"]).unwrap().allow_edit, "changes links are read-only by default");
+    assert!(!a(&["preview", "x"]).unwrap().allow_edit, "preview links are read-only by default");
+    assert!(a(&["changes", "--tailscale", "--allow-edit"]).unwrap().allow_edit, "unless --allow-edit");
+    assert!(!a(&["serve", "--read-only"]).unwrap().allow_edit);
+    assert!(!a(&["preview", "x", "--tailscale", "--read-only"]).unwrap().allow_edit);
+    assert!(!a(&["serve", "--lan"]).unwrap().allow_edit, "LAN falls back to read-only");
+    assert!(!a(&["serve", "--addr", "192.168.1.20"]).unwrap().allow_edit);
+    assert!(a(&["serve", "--allow-edit", "--read-only"]).is_err());
+    assert!(a(&["serve", "--lan", "--allow-edit"]).is_err(), "explicit --allow-edit still refuses LAN");
+}
+
+/// A Tailscale address of this machine, if it has one (owner devices skip the code only on such a bind).
+fn tailscale_ip() -> Option<std::net::IpAddr> {
+    let o = std::process::Command::new("tailscale").args(["ip", "-4"]).output().ok()?;
+    let ip: std::net::IpAddr = String::from_utf8_lossy(&o.stdout).lines().next()?.trim().parse().ok()?;
+    std::net::TcpListener::bind((ip, 0)).ok().map(|_| ip)
+}
+
+fn owner(yes: bool) -> Option<nib_web::OwnerCheck> {
+    Some(std::sync::Arc::new(move |_| yes))
+}
+
+#[test]
+fn owner_devices_skip_the_code_only_on_tailscale_bind() {
+    // loopback: ignored even when the owner check would say yes; the arm code is required
+    let d = tmpdir("ed-noarm-lo");
+    plain(&d);
+    let state = tmpdir("ed-noarm-lo-state");
+    let mut cfg = nib_web::Config::new(vec![d.clone()], TOKEN.to_string());
+    cfg.allow_edit = true;
+    cfg.edit_no_arm = true;
+    cfg.owner_check = owner(true);
+    cfg.state_dir = Some(state.clone());
+    let run = nib_web::start(cfg).unwrap();
+    let cookie = cookie_of(run.addr);
+    let info = get(run.addr, "/api/info", &[("Cookie", &cookie)]).json();
+    assert_eq!(info["edit"]["armed"], false);
+    assert_eq!(info["edit"]["codeRequired"], true);
+    assert!(state.join(format!("arm-code-{}.txt", run.addr.port())).exists());
+    run.stop();
+    run.wait();
+    let Some(ip) = tailscale_ip() else {
+        eprintln!("no Tailscale address on this machine: skipping the Tailscale half");
+        return;
+    };
+    for is_owner in [true, false] {
+        let mut cfg = nib_web::Config::new(vec![d.clone()], TOKEN.to_string());
+        cfg.bind = ip;
+        cfg.allow_edit = true;
+        cfg.edit_no_arm = true;
+        cfg.owner_check = owner(is_owner);
+        cfg.state_dir = Some(state.clone());
+        let run = nib_web::start(cfg).unwrap();
+        let a = run.addr;
+        // the arm code exists on Tailscale servers too (for devices that are not the owner's)
+        assert!(state.join(format!("arm-code-{}.txt", a.port())).exists());
+        let host = format!("{ip}:{}", a.port());
+        let r = send_host(a, "GET", &format!("/?t={TOKEN}"), &host, &[], None);
+        let cookie = r.header("set-cookie").unwrap().split(';').next().unwrap().to_string();
+        let info = send_host(a, "GET", "/api/info", &host, &[("Cookie", &cookie)], None).json();
+        assert_eq!(info["edit"]["armed"], is_owner, "{info}");
+        assert_eq!(info["edit"]["codeRequired"], !is_owner, "{info}");
+        let csrf = info["edit"]["csrf"].as_str().unwrap().to_string();
+        let origin = format!("http://{host}");
+        let h0 = send_host(a, "GET", "/api/edit/read?root=r0&path=a.txt", &host, &[("Cookie", &cookie)], None).json()["hash"].as_str().unwrap().to_string();
+        let body = format!(r#"{{"root":"r0","path":"a.txt","content":"one\nTWO\n","expect_hash":"{h0}"}}"#);
+        let save = |csrf: &str| send_host(a, "POST", "/api/save", &host, &[("Cookie", &cookie), ("Content-Type", "application/json"), ("X-Nib-CSRF", csrf), ("Origin", &origin)], Some(&body));
+        assert_eq!(save("").status, 403, "CSRF still required");
+        if !is_owner {
+            let r = save(&csrf);
+            assert_eq!(r.status, 403, "not an owner device: arm code needed: {}", r.text());
+            run.stop();
+            run.wait();
+            continue;
+        }
+        let r = save(&csrf);
+        assert_eq!(r.status, 200, "{}", r.text());
+        assert_eq!(std::fs::read_to_string(d.join("a.txt")).unwrap(), "one\nTWO\n");
+        // a session made without the link (cookie from nowhere) is not trusted
+        // idle expiry: 31 min without a write -> the code is needed again
+        run.state.edit.advance_clock(Duration::from_secs(31 * 60));
+        let info = send_host(a, "GET", "/api/info", &host, &[("Cookie", &cookie)], None).json();
+        assert_eq!(info["edit"]["armed"], false, "{info}");
+        assert_eq!(info["edit"]["codeRequired"], true);
+        let h1 = send_host(a, "GET", "/api/edit/read?root=r0&path=a.txt", &host, &[("Cookie", &cookie)], None).json()["hash"].as_str().unwrap().to_string();
+        let body2 = format!(r#"{{"root":"r0","path":"a.txt","content":"x\n","expect_hash":"{h1}"}}"#);
+        let r = send_host(a, "POST", "/api/save", &host, &[("Cookie", &cookie), ("Content-Type", "application/json"), ("X-Nib-CSRF", &csrf), ("Origin", &origin)], Some(&body2));
+        assert_eq!(r.status, 403, "{}", r.text());
+        assert!(r.text().contains("open the link again"), "{}", r.text());
+        // opening the link again gives a fresh no-code session
+        let r = send_host(a, "GET", &format!("/?t={TOKEN}"), &host, &[], None);
+        let cookie2 = r.header("set-cookie").unwrap().split(';').next().unwrap().to_string();
+        let info = send_host(a, "GET", "/api/info", &host, &[("Cookie", &cookie2)], None).json();
+        assert_eq!(info["edit"]["armed"], true);
+        // hard cap: 8 h after the link was opened, even with writes in between
+        run.state.edit.advance_clock(Duration::from_secs(8 * 3600 + 1));
+        let info = send_host(a, "GET", "/api/info", &host, &[("Cookie", &cookie2)], None).json();
+        assert_eq!(info["edit"]["armed"], false);
+        run.stop();
+        run.wait();
+    }
+    let _ = std::fs::remove_dir_all(&d);
+    let _ = std::fs::remove_dir_all(&state);
+}
+
 /// f.rs conflicted between the current branch and `side` (line 2 and line 5 changed on both).
 fn conflicted(dir: &Path) {
     repo(dir);

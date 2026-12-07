@@ -55,7 +55,12 @@ pub struct Opts {
     pub json: bool,
     pub allow_secrets: bool,
     pub trust_git: bool,
+    /// Effective write mode (default on for loopback / Tailscale binds, see `parse_args`).
     pub allow_edit: bool,
+    /// `--allow-edit` given explicitly (fail instead of falling back to read-only).
+    pub edit_flag: bool,
+    /// `--read-only` given.
+    pub read_only: bool,
     pub log: Option<PathBuf>,
     pub status: bool,
     pub stop: bool,
@@ -68,7 +73,7 @@ pub struct Opts {
 
 impl Opts {
     fn net_flags_given(&self) -> bool {
-        self.addr.is_some() || self.port_given || self.lan || self.tailscale || self.allow_edit
+        self.addr.is_some() || self.port_given || self.lan || self.tailscale || self.edit_flag || self.read_only
     }
 }
 
@@ -132,7 +137,8 @@ pub fn parse_args(args: &[String]) -> Result<Opts, String> {
             "--json" => o.json = true,
             "--allow-secrets-files" => o.allow_secrets = true,
             "--trust-git" => o.trust_git = true,
-            "--allow-edit" => o.allow_edit = true,
+            "--allow-edit" => o.edit_flag = true,
+            "--read-only" => o.read_only = true,
             "--log" => o.log = Some(PathBuf::from(val("--log")?)),
             "--status" => o.status = true,
             "--stop" => o.stop = true,
@@ -151,12 +157,17 @@ pub fn parse_args(args: &[String]) -> Result<Opts, String> {
     if o.addr.is_some() && (o.lan || o.tailscale) {
         return Err("--addr cannot be combined with --lan or --tailscale".into());
     }
-    if o.allow_edit {
-        const WHY: &str = "--allow-edit is only available on localhost or a Tailscale address: use Tailscale (--tailscale) or localhost";
-        if o.lan || o.addr.map(|a| !crate::edit::bind_allows_edit(a)).unwrap_or(false) {
-            return Err(WHY.into());
+    let bind_ok = !o.lan && o.addr.map(crate::edit::bind_allows_edit).unwrap_or(true);
+    if o.edit_flag {
+        if o.read_only {
+            return Err("--allow-edit and --read-only cannot be combined".into());
+        }
+        if !bind_ok {
+            return Err("--allow-edit is only available on localhost or a Tailscale address: use Tailscale (--tailscale) or localhost".into());
         }
     }
+    // write mode by default only for an explicit `serve`; preview / changes links are read-only unless --allow-edit
+    o.allow_edit = !o.read_only && bind_ok && (o.cmd == "serve" || o.edit_flag);
     if o.diff && o.changes {
         return Err("--diff and --changes cannot be combined".into());
     }
@@ -243,6 +254,8 @@ pub struct StateInfo {
     pub started: u64,
     pub expires: Option<u64>,
     pub edit: bool,
+    /// Write mode without an arm code (Tailscale servers).
+    pub no_arm: bool,
     pub urls: Vec<String>,
     /// Random per-run identity returned by /health; proves a port still belongs to *our* server.
     pub instance: String,
@@ -261,6 +274,7 @@ impl StateInfo {
             started: v.get("started").and_then(|s| s.as_u64()).unwrap_or(0),
             expires: v.get("expires").and_then(|s| s.as_u64()),
             edit: v.get("edit").and_then(|s| s.as_bool()).unwrap_or(false),
+            no_arm: v.get("noArm").and_then(|s| s.as_bool()).unwrap_or(false),
             urls: v.get("urls").and_then(|u| u.as_array()).map(|a| a.iter().filter_map(|s| s.as_str().map(String::from)).collect()).unwrap_or_default(),
             instance: v.get("instance").and_then(|s| s.as_str()).unwrap_or("").to_string(),
         })
@@ -375,6 +389,19 @@ fn run_timeout(program: &str, args: &[&str], timeout: Duration) -> Result<(i32, 
     Ok((code, t.join().unwrap_or_default()))
 }
 
+/// `tailscale <args>` parsed as JSON (None on any error or a non-zero exit).
+pub(crate) fn tailscale_json(args: &[&str]) -> Option<Value> {
+    for c in ["tailscale", r"C:\Program Files\Tailscale\tailscale.exe"] {
+        match run_timeout(c, args, Duration::from_secs(5)) {
+            Ok((0, t)) => return serde_json::from_str(&t).ok(),
+            Ok(_) => return None,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
 /// IPv4 address and MagicDNS name of this machine on the tailnet.
 pub fn tailscale_info() -> Result<(Ipv4Addr, Option<String>), String> {
     let candidates = ["tailscale", r"C:\Program Files\Tailscale\tailscale.exe"];
@@ -459,6 +486,7 @@ pub fn launch(o: &Opts, token: String) -> Result<Launched, String> {
     cfg.allow_secrets = o.allow_secrets;
     cfg.trust_git = o.trust_git;
     cfg.allow_edit = o.allow_edit;
+    cfg.edit_no_arm = o.tailscale;
     cfg.state_dir = Some(sys::data_dir());
     cfg.idle = o.idle;
     cfg.log = o.log.clone();
@@ -505,11 +533,13 @@ pub fn launch(o: &Opts, token: String) -> Result<Launched, String> {
     let expires = running.state.deadline.map(|d| sys::now_secs() + d.saturating_duration_since(Instant::now()).as_secs());
     let roots: Vec<String> = running.state.roots.iter().map(|r| r.path.to_string_lossy().into_owned()).collect();
     let pid = std::process::id();
-    let mut info = json!({ "url": url, "urls": urls, "addr": running.addr.ip().to_string(), "port": port, "token": token, "pid": pid, "roots": roots, "readonly": !o.allow_edit, "edit": o.allow_edit, "expires": expires });
-    if o.allow_edit {
+    let edit_on = running.state.edit.enabled;
+    let no_arm = running.state.edit.no_arm;
+    let mut info = json!({ "url": url, "urls": urls, "addr": running.addr.ip().to_string(), "port": port, "token": token, "pid": pid, "roots": roots, "readonly": !edit_on, "edit": edit_on, "noArm": no_arm, "expires": expires });
+    if edit_on {
         info["armCode"] = json!(running.state.edit.arm_code()); // console only: never in an HTTP response or the token state file
     }
-    let state = json!({ "pid": pid, "port": port, "addr": running.addr.ip().to_string(), "host": primary, "token": token, "roots": roots, "started": sys::now_secs(), "expires": expires, "urls": urls, "instance": running.state.instance, "version": env!("CARGO_PKG_VERSION"), "edit": o.allow_edit });
+    let state = json!({ "pid": pid, "port": port, "addr": running.addr.ip().to_string(), "host": primary, "token": token, "roots": roots, "started": sys::now_secs(), "expires": expires, "urls": urls, "instance": running.state.instance, "version": env!("CARGO_PKG_VERSION"), "edit": edit_on, "noArm": no_arm });
     let dir = sys::data_dir();
     let created = if dir.exists() {
         None
@@ -537,6 +567,9 @@ fn edit_line(info: &Value) -> String {
         None => "server never expires".to_string(),
     };
     let code = info["armCode"].as_str().unwrap_or("(see arm-code-<port>.txt in the state folder)");
+    if info["noArm"] == true {
+        return format!("EDIT ENABLED - your own Tailscale devices need no code (30 min idle / 8 h max per browser session); any other device: arm code {code}; {exp}. Use --read-only for a view-only link");
+    }
     format!("EDIT ENABLED - arm code: {code} (enter it in the browser to arm; expires after 15 min idle / 60 min max per browser session; {exp})")
 }
 
@@ -558,7 +591,7 @@ fn print_info(o: &Opts, info: &Value, urls: &[String]) {
 
 fn warnings(o: &Opts, l_urls: &[String]) {
     if o.allow_edit && !o.tailscale && o.addr.map(crate::edit::is_tailnet_range).unwrap_or(false) {
-        eprintln!("warning: --allow-edit accepts the whole 100.64.0.0/10 range as 'Tailscale'; any other carrier-grade-NAT or VPN network matches too. --tailscale takes the address from 'tailscale ip' and is the verified way.");
+        eprintln!("warning: write mode accepts the whole 100.64.0.0/10 range as 'Tailscale'; any other carrier-grade-NAT or VPN network matches too. --tailscale takes the address from 'tailscale ip' and is the verified way.");
     }
     if o.lan {
         eprintln!("warning: --lan serves plain HTTP; anyone on the network can sniff the token. Prefer --tailscale or a trusted network.");
@@ -631,7 +664,7 @@ fn spawn_background(raw: &[String], token: &str, o: &Opts) -> Result<(Value, Vec
         for s in live_servers(&dir, false) {
             if sec::ct_eq(s.token.as_bytes(), token.as_bytes()) && s.health_ok() {
                 let urls = if s.urls.is_empty() { vec![s.url()] } else { s.urls.clone() };
-                let mut info = json!({ "url": urls[0], "urls": urls, "addr": s.addr, "port": s.port, "token": s.token, "pid": s.pid, "roots": s.roots.iter().map(|r| r.to_string_lossy().into_owned()).collect::<Vec<_>>(), "readonly": !s.edit, "edit": s.edit, "expires": s.expires });
+                let mut info = json!({ "url": urls[0], "urls": urls, "addr": s.addr, "port": s.port, "token": s.token, "pid": s.pid, "roots": s.roots.iter().map(|r| r.to_string_lossy().into_owned()).collect::<Vec<_>>(), "readonly": !s.edit, "edit": s.edit, "noArm": s.no_arm, "expires": s.expires });
                 if s.edit {
                     if let Some(c) = s.arm_code() {
                         info["armCode"] = json!(c);
@@ -658,14 +691,16 @@ fn cmd_status(o: &Opts) -> Result<i32, CliErr> {
     if o.json {
         let arr: Vec<Value> = list
             .iter()
-            .map(|s| json!({ "pid": s.pid, "port": s.port, "addr": s.addr, "token": s.token, "url": s.url(), "urls": s.urls, "roots": s.roots.iter().map(|r| r.to_string_lossy().into_owned()).collect::<Vec<_>>(), "started": s.started, "expires": s.expires, "edit": s.edit, "armCode": if s.edit { s.arm_code() } else { None } }))
+            .map(|s| json!({ "pid": s.pid, "port": s.port, "addr": s.addr, "token": s.token, "url": s.url(), "urls": s.urls, "roots": s.roots.iter().map(|r| r.to_string_lossy().into_owned()).collect::<Vec<_>>(), "started": s.started, "expires": s.expires, "edit": s.edit, "noArm": s.no_arm, "armCode": if s.edit { s.arm_code() } else { None } }))
             .collect();
         out(&Value::Array(arr).to_string());
     } else if list.is_empty() {
         out("no running servers");
     } else {
         for s in &list {
-            let mode = if s.edit { format!("EDIT ENABLED - arm code: {}", s.arm_code().unwrap_or_else(|| "(unavailable)".into())) } else { "read-only".to_string() };
+            let mode = if s.edit && s.no_arm {
+                format!("EDIT ENABLED - own Tailscale devices: no code; others: arm code {}", s.arm_code().unwrap_or_else(|| "(unavailable)".into()))
+            } else if s.edit { format!("EDIT ENABLED - arm code: {}", s.arm_code().unwrap_or_else(|| "(unavailable)".into())) } else { "read-only".to_string() };
             out(&format!("port: {}  pid: {}  addr: {}  mode: {}\nurl: {}\nroots: {}", s.port, s.pid, s.addr, mode, s.url(), s.roots.iter().map(|r| r.to_string_lossy().into_owned()).collect::<Vec<_>>().join("; ")));
         }
     }
@@ -812,7 +847,7 @@ fn cmd_preview(o: &Opts, raw: &[String]) -> Result<i32, CliErr> {
             if o.port_given {
                 fwd.extend(["--port".into(), o.port.to_string()]);
             }
-            for (on, f) in [(o.lan, "--lan"), (o.tailscale, "--tailscale"), (o.allow_secrets, "--allow-secrets-files"), (o.trust_git, "--trust-git"), (o.allow_edit, "--allow-edit")] {
+            for (on, f) in [(o.lan, "--lan"), (o.tailscale, "--tailscale"), (o.allow_secrets, "--allow-secrets-files"), (o.trust_git, "--trust-git"), (o.edit_flag, "--allow-edit"), (!o.allow_edit, "--read-only")] {
                 if on {
                     fwd.push(f.into());
                 }

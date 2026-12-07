@@ -150,17 +150,18 @@
     return data;
   }
 
-  // ---------- opt-in edit mode (server must run with --allow-edit; you arm it here) ----------
-  const E = { left: 0, timer: null };
+  // ---------- edit mode (arm code, except on the owner's own Tailscale devices: codeRequired false) ----------
+  const E = { left: 0, timer: null, always: false };
   const edInfo = () => (S.info && S.info.edit) || {};
   const editOn = () => !!edInfo().enabled;
-  const armedNow = () => editOn() && E.left > 0;
+  const armedNow = () => editOn() && (E.always || E.left > 0);
   function applyEdit(ed) {
     if (!S.info) return;
     S.info.edit = ed || { enabled: false };
+    E.always = !!(ed && ed.armed && ed.codeRequired === false);
     E.left = ed && ed.armed ? Number(ed.expiresIn) || 0 : 0;
     paintBar();
-    if (editOn() && !E.timer) E.timer = setInterval(() => { if (E.left > 0) { E.left--; if (E.left === 0) { paintBar(); toast('Editing expired. Read-only again.'); } else paintLeft(); } }, 1000);
+    if (editOn() && !E.always && !E.timer) E.timer = setInterval(() => { if (E.left > 0) { E.left--; if (E.left === 0) { paintBar(); toast('Editing expired. Read-only again.'); } else paintLeft(); } }, 1000);
   }
   async function refreshEdit() { try { const i = await api('/api/info'); applyEdit(i.edit); } catch (e) { /* keep state */ } }
   const mmss = (s) => Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
@@ -172,6 +173,7 @@
     bar.hidden = false;
     if (tag) tag.textContent = armedNow() ? 'editing' : 'read-only';
     bar.className = 'editbar' + (armedNow() ? ' on' : '');
+    if (E.always) { bar.replaceChildren(h('span', { text: 'Editing enabled on this device (your Tailscale device: no code needed; ends after 30 min without a change)' })); return; }
     if (!armedNow()) {
       bar.replaceChildren(h('span', { class: 'note', text: 'Read-only. Editing is available on this server.' }),
         h('button', { class: 'btn sm', type: 'button', onclick: doArm }, 'Enable editing'));

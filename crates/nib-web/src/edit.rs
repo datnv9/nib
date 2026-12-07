@@ -1,8 +1,9 @@
-//! Opt-in write mode (`nib serve --allow-edit`). The web view is read-only unless the server was started
-//! with the flag; even then every write needs, in this order: write mode enabled -> a browser session
+//! Write mode: on by default for loopback and Tailscale servers (`--read-only` turns it off; `--lan` / other
+//! addresses never have it). Every write needs, in this order: write mode enabled -> a browser session
 //! (cookie, never the bearer token) -> JSON content type -> the per-session CSRF token -> the session armed
 //! with the ARM CODE (a second factor that only exists on the server's console and in an owner-only state
-//! file, never in any HTTP response; 15 min sliding / 60 min hard cap from the first arm, memory only)
+//! file, never in any HTTP response; 15 min sliding / 60 min hard cap from the first arm, memory only;
+//! servers started with `--tailscale` skip it for the owner's own devices: see [`Edit::no_arm`])
 //! -> the per-session and global rate limits (counted once the body parsed).
 //! Hunk patches are rebuilt on the server from the current diff (index + hash); client patch text is never
 //! applied. Every write is appended (no content, JSON lines) to `audit.log` in the state directory before it runs.
@@ -29,6 +30,11 @@ type R = Result<Response, ApiErr>;
 pub const ARM_IDLE: Duration = Duration::from_secs(15 * 60);
 /// ... and in any case this long after the FIRST arm of the browser session (re-arming does not reset it).
 pub const ARM_CAP: Duration = Duration::from_secs(60 * 60);
+/// `--tailscale` servers: a browser session that opened the link from one of the server owner's own devices may write
+/// without the arm code until this long without a write ...
+pub const TRUST_IDLE: Duration = Duration::from_secs(30 * 60);
+/// ... and at most this long after the link was opened (then: open the link again, or use the arm code).
+pub const TRUST_CAP: Duration = Duration::from_secs(8 * 3600);
 /// Writes per minute per session / across all sessions; arm + disarm per minute per session.
 pub const RATE_MAX: usize = 30;
 pub const GLOBAL_RATE_MAX: usize = 120;
@@ -83,8 +89,17 @@ pub fn code_file(dir: &Path, port: u16) -> PathBuf {
     dir.join(format!("arm-code-{port}.txt"))
 }
 
+/// A session opened from one of the owner's own Tailscale devices (see [`Edit::trust_new_session`]).
+struct Trust {
+    /// Address that swapped the link token for the cookie; the trust holds for requests from it only.
+    ip: IpAddr,
+    at: u64,
+    last: u64,
+}
+
 struct Sess {
     csrf: String,
+    trust: Option<Trust>,
     armed_at: Option<u64>,
     /// First arm of this session (the hard cap counts from here).
     first_arm: Option<u64>,
@@ -100,7 +115,7 @@ struct Sess {
 
 impl Sess {
     fn new(csrf: String, now: u64) -> Sess {
-        Sess { csrf, armed_at: None, first_arm: None, last: now, seen: now, writes: VecDeque::new(), arm_ops: VecDeque::new(), fails: 0, lock_until: 0 }
+        Sess { csrf, trust: None, armed_at: None, first_arm: None, last: now, seen: now, writes: VecDeque::new(), arm_ops: VecDeque::new(), fails: 0, lock_until: 0 }
     }
 }
 
@@ -115,8 +130,17 @@ struct Inner {
     fail_audits: VecDeque<u64>,
 }
 
+/// Is this peer one of the server owner's own devices? (`--tailscale` servers; tests inject their own.)
+pub type OwnerCheck = std::sync::Arc<dyn Fn(IpAddr) -> bool + Send + Sync>;
+
 pub struct Edit {
     pub enabled: bool,
+    /// `--tailscale` servers: a browser session that swapped the link token for its cookie from one of the owner's
+    /// own devices ([`tailnet_owner_device`]: same Tailscale user, not tagged, not shared in) may write without the
+    /// arm code, from that address only, for [`TRUST_IDLE`] without a write / [`TRUST_CAP`] at most. Any other
+    /// session needs the arm code. The cookie session, CSRF, rate limits and the audit log always apply.
+    pub no_arm: bool,
+    owner: OwnerCheck,
     audit: Option<Mutex<File>>,
     base: Instant,
     offset_ms: AtomicU64,
@@ -139,6 +163,12 @@ fn norm_code(s: &str) -> String {
 
 impl Edit {
     pub fn new(enabled: bool, state_dir: Option<&Path>) -> Result<Edit, String> {
+        Edit::with_arm(enabled, false, state_dir)
+    }
+
+    /// Like [`Edit::new`]; `no_arm` drops the arm code (see [`Edit::no_arm`]).
+    pub fn with_arm(enabled: bool, no_arm: bool, state_dir: Option<&Path>) -> Result<Edit, String> {
+        let no_arm = enabled && no_arm;
         let audit = if enabled {
             let dir = state_dir.ok_or("write mode needs a state directory for the audit log")?;
             std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
@@ -149,7 +179,34 @@ impl Edit {
             None
         };
         let code = if enabled { new_arm_code()? } else { String::new() };
-        Ok(Edit { enabled, audit, base: Instant::now(), offset_ms: AtomicU64::new(0), code, code_path: Mutex::new(None), inner: Mutex::new(Inner::default()) })
+        let owner: OwnerCheck = if no_arm { std::sync::Arc::new(tailnet_owner_device) } else { std::sync::Arc::new(|_| false) };
+        Ok(Edit { enabled, no_arm, owner, audit, base: Instant::now(), offset_ms: AtomicU64::new(0), code, code_path: Mutex::new(None), inner: Mutex::new(Inner::default()) })
+    }
+
+    /// Replace the owner-device check (tests; the server uses [`tailnet_owner_device`]).
+    pub fn set_owner_check(&mut self, f: OwnerCheck) {
+        self.owner = f;
+    }
+
+    /// Called when a browser swaps the link token for a session cookie. On a `--tailscale` server whose peer is one of
+    /// the owner's own devices, the session may write without the arm code (from `ip` only). Returns whether it did.
+    pub fn trust_new_session(&self, sid: &str, ip: IpAddr) -> bool {
+        if !self.enabled || !self.no_arm || !(self.owner)(ip) {
+            return false;
+        }
+        let now = self.now_ms();
+        {
+            let Ok(mut m) = self.lock() else { return false };
+            if Edit::ensure(&mut m, sid, now).is_err() {
+                return false;
+            }
+            match m.sess.get_mut(sid) {
+                Some(s) => s.trust = Some(Trust { ip, at: now, last: now }),
+                None => return false,
+            }
+        }
+        let _ = self.audit_json(json!({ "ip": ip.to_string(), "op": "trust-owner-device" }));
+        true
     }
 
     /// The arm code as shown to the person at the console ("XXXX-XXXX"). Rust API only; no endpoint returns it.
@@ -207,9 +264,9 @@ impl Edit {
         if !m.sess.contains_key(sid) {
             if m.sess.len() >= MAX_SESSIONS {
                 // expired arms are disarmed; sessions nobody looked at for 30 min and that are not armed go away
-                m.sess.retain(|_, s| Edit::remaining(s, now).is_some() || now.saturating_sub(s.seen) < SESS_KEEP_MS);
+                m.sess.retain(|_, s| Edit::remaining(s, now).is_some() || Edit::trust_alive(s, now) || now.saturating_sub(s.seen) < SESS_KEEP_MS);
                 if m.sess.len() >= MAX_SESSIONS {
-                    let oldest = m.sess.iter().filter(|(_, s)| Edit::remaining(s, now).is_none()).min_by_key(|(_, s)| s.seen).map(|(k, _)| k.clone());
+                    let oldest = m.sess.iter().filter(|(_, s)| Edit::remaining(s, now).is_none() && !Edit::trust_alive(s, now)).min_by_key(|(_, s)| s.seen).map(|(k, _)| k.clone());
                     match oldest {
                         Some(k) => {
                             m.sess.remove(&k);
@@ -254,6 +311,37 @@ impl Edit {
         }
     }
 
+    /// Milliseconds left of an owner-device session, for a request from `ip` (None: no trust, other address, expired).
+    fn trust_left(s: &Sess, ip: IpAddr, now: u64) -> Option<u64> {
+        let t = s.trust.as_ref()?;
+        if t.ip != ip {
+            return None;
+        }
+        let idle = (TRUST_IDLE.as_millis() as u64).checked_sub(now.saturating_sub(t.last))?;
+        let cap = (TRUST_CAP.as_millis() as u64).checked_sub(now.saturating_sub(t.at))?;
+        Some(idle.min(cap)).filter(|r| *r > 0)
+    }
+
+    fn trust_alive(s: &Sess, now: u64) -> bool {
+        s.trust.as_ref().map(|t| Edit::trust_left(s, t.ip, now).is_some()).unwrap_or(false)
+    }
+
+    /// May this session write now (owner device from its own address, or armed with the code)? Clears an expired arm.
+    fn may_write(&self, s: &mut Sess, ip: IpAddr, now: u64) -> Result<(), ApiErr> {
+        if Edit::trust_left(s, ip, now).is_some() {
+            return Ok(());
+        }
+        if Edit::remaining(s, now).is_some() {
+            return Ok(());
+        }
+        s.armed_at = None;
+        Err(ApiErr::new(403, if self.no_arm && s.trust.is_some() {
+            "the no-code edit time of this browser session is over (30 min idle / 8 h max): open the link again, or arm with the code"
+        } else {
+            "editing is not enabled in this browser session (arm it first)"
+        }))
+    }
+
     /// Append one JSON line `{"ts":..,"ip":..,"op":..,...}`; every field is JSON-escaped, and the characters JSON
     /// leaves alone but terminals / editors treat specially (DEL, C1, bidi controls, U+2028/2029) are escaped too.
     fn audit_json(&self, fields: Value) -> Result<(), ApiErr> {
@@ -293,7 +381,7 @@ impl Edit {
     }
 
     /// Per-request quota and bookkeeping once the body is known to be valid.
-    fn charge(&self, sid: &str, op: &str) -> Result<(), ApiErr> {
+    fn charge(&self, sid: &str, op: &str, ip: IpAddr) -> Result<(), ApiErr> {
         let now = self.now_ms();
         let mut m = self.lock()?;
         Edit::ensure(&mut m, sid, now)?;
@@ -307,10 +395,7 @@ impl Edit {
             s.arm_ops.push_back(now);
             return Ok(());
         }
-        if Edit::remaining(s, now).is_none() {
-            s.armed_at = None;
-            return Err(ApiErr::new(403, "editing is not enabled in this browser session (arm it first)"));
-        }
+        self.may_write(s, ip, now)?;
         s.writes.retain(|t| now.saturating_sub(*t) < RATE_WINDOW_MS);
         global_writes.retain(|t| now.saturating_sub(*t) < RATE_WINDOW_MS);
         if s.writes.len() >= RATE_MAX || global_writes.len() >= GLOBAL_RATE_MAX {
@@ -322,12 +407,17 @@ impl Edit {
     }
 
     /// The sliding idle window moves only after a valid operation went through.
-    fn slide(&self, sid: &str) {
+    fn slide(&self, sid: &str, ip: IpAddr) {
         let now = self.now_ms();
         if let Ok(mut m) = self.lock() {
             if let Some(s) = m.sess.get_mut(sid) {
                 if Edit::remaining(s, now).is_some() {
                     s.last = now;
+                }
+                if Edit::trust_left(s, ip, now).is_some() {
+                    if let Some(t) = s.trust.as_mut() {
+                        t.last = now;
+                    }
                 }
             }
         }
@@ -431,13 +521,17 @@ fn escape_special(s: &str) -> String {
 }
 
 /// What `/api/info` tells the browser (the CSRF token only to the session it belongs to). Never the arm code.
-pub fn status_json(st: &State, sid: Option<&str>) -> Value {
+pub fn status_json(st: &State, sid: Option<&str>, ip: IpAddr) -> Value {
     if !st.edit.enabled {
         return json!({ "enabled": false, "armed": false });
     }
     let Some(sid) = sid else { return json!({ "enabled": true, "armed": false }) };
     st.edit
         .with_sess(sid, |s, now| {
+            if let Some(rem) = Edit::trust_left(s, ip, now) {
+                // owner device (Tailscale): no code; the page shows no countdown, the server still expires it
+                return json!({ "enabled": true, "armed": true, "codeRequired": false, "ownerDevice": true, "expiresIn": rem.div_ceil(1000), "csrf": s.csrf, "idleSecs": TRUST_IDLE.as_secs(), "capSecs": TRUST_CAP.as_secs() });
+            }
             let rem = Edit::remaining(s, now);
             json!({ "enabled": true, "armed": rem.is_some(), "expiresIn": rem.map(|r| r.div_ceil(1000)).unwrap_or(0), "csrf": s.csrf, "idleSecs": ARM_IDLE.as_secs(), "capSecs": ARM_CAP.as_secs(), "codeRequired": true })
         })
@@ -473,7 +567,7 @@ pub fn write_op(req: &Request) -> Option<&'static str> {
 /// the quota and the sliding window move only once the body parsed (`charge`) and the operation went through.
 pub fn gate(st: &State, req: &Request, kind: AuthKind, op: &'static str, sid: Option<String>) -> Result<Gate, ApiErr> {
     if !st.edit.enabled {
-        return Err(ApiErr::new(403, "read-only: this server was started without --allow-edit"));
+        return Err(ApiErr::new(403, "read-only: this server was started with --read-only (or on a LAN address)"));
     }
     let sid = match (kind, sid) {
         (AuthKind::Cookie, Some(s)) => s,
@@ -493,10 +587,7 @@ pub fn gate(st: &State, req: &Request, kind: AuthKind, op: &'static str, sid: Op
         return Err(ApiErr::new(403, "missing or wrong CSRF token"));
     }
     if op != "arm" && op != "disarm" {
-        if Edit::remaining(s, now).is_none() {
-            s.armed_at = None;
-            return Err(ApiErr::new(403, "editing is not enabled in this browser session (arm it first)"));
-        }
+        st.edit.may_write(s, req.peer.ip(), now)?;
         s.writes.retain(|t| now.saturating_sub(*t) < RATE_WINDOW_MS);
         global_writes.retain(|t| now.saturating_sub(*t) < RATE_WINDOW_MS);
         if s.writes.len() >= RATE_MAX || global_writes.len() >= GLOBAL_RATE_MAX {
@@ -515,7 +606,7 @@ fn begin(st: &State, req: &Request, op: &str, detail: &str) -> Result<(), ApiErr
 /// Parse the JSON body, then count the request against the quotas.
 fn body_charged(st: &State, req: &Request, g: &Gate) -> Result<Value, ApiErr> {
     let v = body(req)?;
-    st.edit.charge(&g.sid, g.op)?;
+    st.edit.charge(&g.sid, g.op, req.peer.ip())?;
     Ok(v)
 }
 
@@ -539,7 +630,7 @@ pub fn dispatch(st: &State, req: &Request, g: &Gate) -> Response {
     if g.op != "arm" && g.op != "disarm" {
         // a valid attempt (done, or refused as a conflict) keeps the session alive; malformed requests do not
         if resp.status < 400 || resp.status == 409 {
-            st.edit.slide(&g.sid);
+            st.edit.slide(&g.sid, req.peer.ip());
         }
         let _ = st.edit.audit_json(json!({ "ip": req.peer.ip().to_string(), "op": g.op, "result": resp.status }));
     }
@@ -562,14 +653,42 @@ fn arm(st: &State, req: &Request, g: &Gate) -> R {
     }
     begin(st, req, "arm", "-")?;
     st.edit.apply_arm(&g.sid)?;
-    ok(status_json(st, Some(&g.sid)))
+    ok(status_json(st, Some(&g.sid), req.peer.ip()))
 }
 
 fn disarm(st: &State, req: &Request, g: &Gate) -> R {
-    st.edit.charge(&g.sid, "disarm")?;
+    st.edit.charge(&g.sid, "disarm", req.peer.ip())?;
     begin(st, req, "disarm", "-")?;
     st.edit.apply_disarm(&g.sid)?;
-    ok(status_json(st, Some(&g.sid)))
+    ok(status_json(st, Some(&g.sid), req.peer.ip()))
+}
+
+// ---------------------------------------------------------------- owner devices (Tailscale)
+
+/// True when `ip` is a device of the same Tailscale user as this machine: `tailscale whois` names the same user id as
+/// `tailscale status` (Self), and neither node is tagged and the peer is not shared in from another tailnet. Any
+/// error (no tailscale, timeout, unknown peer, loopback) is false: the session then needs the arm code.
+pub fn tailnet_owner_device(ip: IpAddr) -> bool {
+    let ip = ip.to_canonical();
+    if ip.is_loopback() || !is_tailnet_range(ip) {
+        return false;
+    }
+    let Some(me) = crate::cli::tailscale_json(&["status", "--json", "--peers=false"]) else { return false };
+    let Some(who) = crate::cli::tailscale_json(&["whois", "--json", &ip.to_string()]) else { return false };
+    owner_matches(&me, &who)
+}
+
+fn tagged(v: Option<&Value>) -> bool {
+    v.and_then(Value::as_array).map(|a| !a.is_empty()).unwrap_or(false)
+}
+
+/// The decision of [`tailnet_owner_device`] on the two JSON documents (`status --json`, `whois --json`).
+pub fn owner_matches(status: &Value, whois: &Value) -> bool {
+    let me = &status["Self"];
+    let node = &whois["Node"];
+    let (Some(my_user), Some(their_user)) = (me["UserID"].as_u64(), node["User"].as_u64()) else { return false };
+    let shared = node.get("Sharer").and_then(Value::as_u64).map(|s| s != 0).unwrap_or(false);
+    my_user == their_user && !tagged(me.get("Tags")) && !tagged(node.get("Tags")) && !shared
 }
 
 // ---------------------------------------------------------------- request parsing / paths
@@ -1021,7 +1140,7 @@ fn open_for_edit(root: &Root, rel: &str) -> Result<(File, std::path::PathBuf), A
 /// GET /api/edit/read: the whole text of a file for the editor, with the hash to send back on save.
 pub fn read_file(st: &State, req: &Request) -> R {
     if !st.edit.enabled {
-        return Err(ApiErr::new(403, "read-only: this server was started without --allow-edit"));
+        return Err(ApiErr::new(403, "read-only: this server was started with --read-only (or on a LAN address)"));
     }
     let (_, root) = root_by_id(st, req.q("root"))?;
     let (f, _) = open_for_edit(root, req.q("path").unwrap_or(""))?;
@@ -1264,6 +1383,34 @@ mod tests {
         let s3 = Sess { armed_at: Some(50 * 60_000), first_arm: Some(0), last: 50 * 60_000, ..s2 };
         assert_eq!(Edit::remaining(&s3, 55 * 60_000), Some(5 * 60_000));
         let _ = Instant::now();
+    }
+
+    #[test]
+    fn owner_device_rules() {
+        let me = json!({ "Self": { "UserID": 1, "Tags": null } });
+        let w = |user: u64, tags: Value, sharer: Value| json!({ "Node": { "User": user, "Tags": tags, "Sharer": sharer } });
+        assert!(owner_matches(&me, &w(1, Value::Null, Value::Null)), "same user, plain node");
+        assert!(owner_matches(&me, &w(1, json!([]), json!(0))));
+        assert!(!owner_matches(&me, &w(2, Value::Null, Value::Null)), "another user");
+        assert!(!owner_matches(&me, &w(1, json!(["tag:server"]), Value::Null)), "tagged node");
+        assert!(!owner_matches(&me, &w(1, Value::Null, json!(7))), "shared in");
+        assert!(!owner_matches(&json!({ "Self": { "UserID": 1, "Tags": ["tag:ci"] } }), &w(1, Value::Null, Value::Null)), "tagged server");
+        assert!(!owner_matches(&json!({}), &w(1, Value::Null, Value::Null)), "no status");
+        assert!(!tailnet_owner_device("127.0.0.1".parse().unwrap()), "loopback is never an owner device");
+        assert!(!tailnet_owner_device("192.168.1.5".parse().unwrap()));
+    }
+
+    #[test]
+    fn trust_is_bound_to_the_address_and_expires() {
+        let phone: IpAddr = "100.64.0.8".parse().unwrap();
+        let host: IpAddr = "100.64.0.1".parse().unwrap();
+        let mut s = Sess::new(String::new(), 0);
+        s.trust = Some(Trust { ip: phone, at: 0, last: 0 });
+        assert!(Edit::trust_left(&s, phone, 1000).is_some());
+        assert!(Edit::trust_left(&s, host, 1000).is_none(), "a cookie replayed from another address is not trusted");
+        assert!(Edit::trust_left(&s, phone, TRUST_IDLE.as_millis() as u64).is_none(), "idle");
+        s.trust = Some(Trust { ip: phone, at: 0, last: TRUST_CAP.as_millis() as u64 - 1000 });
+        assert!(Edit::trust_left(&s, phone, TRUST_CAP.as_millis() as u64).is_none(), "hard cap");
     }
 
     #[test]

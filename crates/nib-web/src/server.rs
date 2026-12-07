@@ -38,6 +38,11 @@ pub struct Config {
     pub cap_ttl: Duration,
     /// Opt-in write mode (loopback / Tailscale binds only); needs `state_dir` for the audit log.
     pub allow_edit: bool,
+    /// The owner's own Tailscale devices write without the arm code (see `Edit::no_arm`); honoured only for a Tailscale
+    /// (non-loopback 100.64/10, fd7a:115c:a1e0::/48) bind.
+    pub edit_no_arm: bool,
+    /// Replace the owner-device check (tests). None: `tailscale whois`.
+    pub owner_check: Option<edit::OwnerCheck>,
     pub state_dir: Option<PathBuf>,
 }
 
@@ -59,6 +64,8 @@ impl Config {
             max_conns_loopback: MAX_CONNS_LOOPBACK,
             cap_ttl: frames::CAP_TTL,
             allow_edit: false,
+            edit_no_arm: false,
+            owner_check: None,
             state_dir: None,
         }
     }
@@ -104,7 +111,7 @@ pub struct State {
     pub cap_ttl: Duration,
     /// Parsed CSV/tree results of /api/structured (small LRU), see api.rs.
     pub struct_cache: Mutex<crate::api::StructCache>,
-    /// Write mode (disabled unless started with --allow-edit), see edit.rs.
+    /// Write mode (`Config::allow_edit`; the CLI turns it on unless --read-only / LAN), see edit.rs.
     pub edit: edit::Edit,
 }
 
@@ -175,7 +182,11 @@ pub fn start(cfg: Config) -> Result<Running, String> {
     if cfg.allow_edit && !edit::bind_allows_edit(cfg.bind) {
         return Err(format!("--allow-edit is not available on {}: use Tailscale or localhost", cfg.bind));
     }
-    let edit = edit::Edit::new(cfg.allow_edit, cfg.state_dir.as_deref())?;
+    let no_arm = cfg.edit_no_arm && edit::is_tailnet_range(cfg.bind);
+    let mut edit = edit::Edit::with_arm(cfg.allow_edit, no_arm, cfg.state_dir.as_deref())?;
+    if let Some(f) = cfg.owner_check.clone() {
+        edit.set_owner_check(f);
+    }
     let cfg_state_dir = cfg.state_dir.clone();
     let listener = TcpListener::bind(SocketAddr::new(cfg.bind, cfg.port)).map_err(|e| format!("cannot bind {}:{}: {e}", cfg.bind, cfg.port))?;
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
@@ -529,6 +540,8 @@ fn preflight(st: &State, req: &Request) -> Pre {
                 Err(e) => return Pre::Done(Response::error(e.0, &e.1)),
             };
             lockout_ok(st, ip);
+            // --tailscale: a session opened from one of the owner's own devices may write without the arm code
+            st.edit.trust_new_session(&sid, ip);
             let rest: Vec<&str> = req
                 .raw_query
                 .split('&')
@@ -635,7 +648,7 @@ fn route(st: &State, req: &Request, kind: AuthKind) -> Response {
     let p = req.path.as_str();
     let get = req.method == "GET";
     let res: Result<Response, ApiErr> = match (get, p) {
-        (true, "/api/info") => api::info(st, edit::status_json(st, session_id(st, req, kind).as_deref())),
+        (true, "/api/info") => api::info(st, edit::status_json(st, session_id(st, req, kind).as_deref(), req.peer.ip())),
         (true, "/api/edit/read") => edit::read_file(st, req),
         (true, "/api/tree") => api::tree(st, req),
         (true, "/api/file") => api::file(st, req),

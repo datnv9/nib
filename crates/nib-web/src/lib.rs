@@ -1,4 +1,4 @@
-//! nib-web: headless web view (read-only unless started with --allow-edit) + CLI (`nib serve|preview|changes|stop|status`).
+//! nib-web: headless web view (write mode on by default for `nib serve`, arm code except on the owner's Tailscale devices) + CLI (`nib serve|preview|changes|stop|status`).
 //! See docs/web-remote.md for the contract and README-feature-matrix.md for what is
 //! deliberately not available on the web.
 //!
@@ -19,5 +19,5 @@ mod synhl;
 mod ui;
 
 pub use cli::{cli_main, parse_args, parse_duration, Opts};
-pub use edit::Edit;
+pub use edit::{Edit, OwnerCheck};
 pub use server::{start, Config, Running, State};
