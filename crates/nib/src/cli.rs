@@ -6,11 +6,11 @@ use std::{os::windows::process::CommandExt, path::{Path, PathBuf}, process::{Com
 const NO_WINDOW: u32 = 0x0800_0000;
 
 const HELP: &str = "\
-nib - tiny code editor with a read-only web view
+nib - tiny code editor with a web view for review (and editing) from a phone
 
 Usage
   nib [PATH...]                       open files/folders in the editor
-  nib serve [PATH...] [options]       start the read-only web view (default: current folder, 127.0.0.1)
+  nib serve [PATH...] [options]       start the web view (default: current folder, 127.0.0.1)
   nib preview PATH [--line N] [--diff] [--changes] [--json]
                                       print a link to PATH; reuses or starts a server
   nib changes [DIR] [--json]          link to the git changes review of DIR
@@ -18,22 +18,24 @@ Usage
   nib stop [--port N]                 stop servers (also: nib serve --stop)
   nib --version | help
 
-Agent cheat-sheet
+Agents: nib help agents                      copy-paste recipes (start here)
   nib preview src/main.rs --line 42 --json    one JSON line with the url (starts a loopback server if needed)
-  nib changes                                 review link for the working-tree changes
-  nib serve --tailscale --background          reachable from your phone over Tailscale
-  nib serve --stop                            stop the server
+  nib preview src/main.rs --diff --json       link to the file's git diff
+  nib changes --tailscale --json              review link for the working-tree changes, opens on your phone
+  nib stop                                    stop the servers
 
 serve options: --addr IP  --port N  --lan  --tailscale  --ttl 8h  --idle-timeout D  --background  --json
                --token T  --allow-secrets-files  --trust-git  --log FILE
-               --allow-edit   opt-in write mode (stage/discard/commit/save); localhost or Tailscale only.
-                              Prints 'EDIT ENABLED - arm code: XXXX-XXXX': the browser must enter that code to arm
-                              (the token alone cannot write; ask your agent/CLI for the code). No terminal.
+               --read-only    no write mode. Default: write mode (stage/discard/commit/save/resolve conflicts) on
+                              for `nib serve` on localhost and --tailscale; preview / changes links are read-only
+                              unless --allow-edit; --lan is always read-only. The browser enters the printed
+                              'arm code: XXXX-XXXX', except on your own Tailscale devices (checked with tailscale
+                              whois; 30 min idle / 8 h max). --allow-edit: fail instead of read-only.
 
 PATH setup (user PATH, no admin): nib --add-to-path | --remove-path | --path-status
                nib --install-menu --add-to-path   (also --uninstall-menu, --purge remove the PATH entry)
 
-Security: the web view is read-only unless you pass --allow-edit (never a terminal, nothing runs). Every request needs a random
+Security: no terminal, nothing runs; writes are git stage/discard/commit and text saves only (--read-only: none). Every request needs a random
 token (128 bit) printed in the url. By default it listens on 127.0.0.1 only; --lan serves plain HTTP (the token
 can be sniffed on untrusted networks), --tailscale binds only the Tailscale address (preferred).
 Secret files (.env, keys, credentials) are hidden unless --allow-secrets-files. Stops after 8 h by default.
@@ -42,7 +44,7 @@ Exit codes: 0 ok, 1 error, 2 usage.
 
 /// Does this command line (program name first) ask for a console command instead of the GUI?
 pub fn is_cli_args(a: &[String]) -> bool {
-    matches!(a.get(1).map(String::as_str), Some("serve" | "preview" | "changes" | "status" | "stop" | "help" | "web" | "--help" | "-h" | "--version" | "-V"))
+    matches!(a.get(1).map(String::as_str), Some("serve" | "preview" | "changes" | "status" | "stop" | "help" | "agents" | "web" | "--help" | "-h" | "--version" | "-V"))
 }
 
 /// Runs the command, returns the exit code. Output is written to the (possibly redirected) std handles and flushed.

@@ -15,7 +15,7 @@ Nib is built for the review loop only:
 - Open a folder or file and see it almost immediately. Files are memory-mapped, so very large files open without being read in full.
 - Read text with syntax colours, search, and look at git changes.
 - Accept or discard changes at file, hunk or line level (stage / unstage / reject).
-- Review from a phone through a read-only web view when you are away from the desk.
+- Review from a phone through the web view when you are away from the desk: diffs with syntax colours, stage / commit, and merge conflicts (keep ours / theirs / both).
 - One native executable written in Rust with GPUI. No Electron, no extension host.
 
 Non-goals (deliberately not built, and not planned):
@@ -66,7 +66,7 @@ Windows integration
 - Optional PATH entry for the current user (no admin).
 
 Web view (for agents and phones)
-- `nib serve`, `nib preview`, `nib changes`: a read-only web UI over a token-protected server. See [docs/web-remote.md](docs/web-remote.md).
+- `nib serve`, `nib preview`, `nib changes`: a web UI over a token-protected server (`--read-only` for view only). See [docs/web-remote.md](docs/web-remote.md).
 
 ## Keyboard shortcuts
 
@@ -118,7 +118,7 @@ From an agent or script, `nib changes` and `nib preview` hand you a link for the
 
 ```
 nib [PATH...]                       open files/folders in the editor
-nib serve [PATH...] [options]       start the read-only web view (default: current folder, 127.0.0.1)
+nib serve [PATH...] [options]       start the web view (default: current folder, 127.0.0.1)
 nib preview PATH [--line N] [--diff] [--changes] [--json]
 nib changes [DIR] [--json]          link to the git changes review of DIR
 nib status [--json]                 list running servers
@@ -139,13 +139,14 @@ Paste into AGENTS.md or CLAUDE.md:
 ```
 ## Showing the human what to review
 Nib is installed. Do not paste long diffs into chat. Give the human a link instead.
+Full recipes: run `nib help agents` (or `nib agents`).
 - Changed files for review:   nib changes --json
 - A specific file and line:   nib preview path/to/file --line 42 --json
 - A specific file's diff:     nib preview path/to/file --diff --json
-Each command prints one JSON line with a "url" field (it starts a read-only loopback server if none runs).
-Show that url to the human. The server is read-only and expires after 8 hours.
-For a phone on Tailscale add: nib serve --tailscale --background --json
-Stop it when finished: nib serve --stop
+Each command prints one JSON line with a "url" field (it starts a loopback server if none runs).
+Show that url to the human. The server expires after 8 hours. Add --read-only when the human only wants to look.
+Human on a phone / another device: add --tailscale to the same command (127.0.0.1 links only work on this PC).
+Stop it when finished: nib stop
 Never print or log the token part of the url (?t=...) anywhere except to the human who asked.
 ```
 
@@ -162,7 +163,7 @@ MIT, see [LICENSE](LICENSE). Bundled third-party assets keep their own licenses 
 - The C runtime is linked statically (`.cargo/config.toml`), so no Visual C++ Redistributable is needed.
 - Basic editor: no multi-cursor, no code folding, no completion, no LSP, no spell check.
 - Tree-sitter highlighting is limited to files of 1 MB or less; larger files use a simpler lexer.
-- The web view is read-only by default. `nib serve --allow-edit` turns on an opt-in write mode (stage, unstage, discard, commit, edit text files; never a terminal). It only starts on localhost or a Tailscale address, and the browser must press "Enable editing" and type the arm code that the server prints (`EDIT ENABLED - arm code: XXXX-XXXX`, also in `arm-code-<port>.txt` in the Nib data folder; ask your agent or the CLI for it). The code is never sent over HTTP, so the url token alone can only read. 15 min idle, 60 min max from the first arm, one armed session at a time. Every write is logged as a JSON line in `audit.log` in the Nib data folder. `--lan` is plain HTTP.
+- Write mode (stage, unstage, discard, commit, edit text files, resolve merge conflicts; never a terminal) is on by default for `nib serve` on localhost and `--tailscale` (`nib preview` / `nib changes` links are read-only unless `--allow-edit`); `--read-only` turns it off and `--lan` is always read-only. The browser must press "Enable editing" and type the arm code that the server prints (`EDIT ENABLED - arm code: XXXX-XXXX`, also in `arm-code-<port>.txt` in the Nib data folder); the code is never sent over HTTP, so the url token alone can only read. With `--tailscale`, your own Tailscale devices (same user per `tailscale whois`, not tagged or shared) need no code, for 30 min without a change / 8 h at most; anyone else needs the code. With the code: 15 min idle, 60 min max from the first arm, one armed session at a time. Every write is logged as a JSON line in `audit.log` in the Nib data folder. `--lan` is plain HTTP.
 - Git features need `git` on PATH; blame and write operations work only in repositories you have marked as trusted in the app.
 - Right-click menu, PATH and "Delete all data" operations touch the registry and user PATH; they are reversible with the matching `--uninstall-menu`, `--remove-path`, `--purge` commands.
 - Tests were mostly automated plus screenshots on one machine (Windows 11 build 26300). Several dialogs and light-theme screens have not been checked by hand.

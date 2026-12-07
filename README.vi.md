@@ -15,7 +15,7 @@ Nib chỉ phục vụ vòng review:
 - Mở thư mục hoặc file gần như tức thì. File được mmap nên file rất lớn mở được mà không phải đọc hết.
 - Đọc text có tô màu cú pháp, tìm kiếm, xem thay đổi git.
 - Chấp nhận hoặc loại bỏ thay đổi theo file, hunk hoặc từng dòng (stage / unstage / reject).
-- Review từ điện thoại qua web view chỉ đọc khi không ngồi ở máy.
+- Review từ điện thoại qua web view khi không ngồi ở máy: diff có màu cú pháp, stage / commit, giải xung đột merge (giữ ours / theirs / cả hai).
 - Một file thực thi native viết bằng Rust + GPUI. Không Electron, không extension host.
 
 Không nằm trong mục tiêu (cố ý không làm):
@@ -66,7 +66,7 @@ Tích hợp Windows
 - Tùy chọn thêm vào PATH của người dùng (không cần admin).
 
 Web view (cho agent và điện thoại)
-- `nib serve`, `nib preview`, `nib changes`: giao diện web chỉ đọc, bảo vệ bằng token. Xem [docs/web-remote.md](docs/web-remote.md).
+- `nib serve`, `nib preview`, `nib changes`: giao diện web bảo vệ bằng token (`--read-only` để chỉ xem). Xem [docs/web-remote.md](docs/web-remote.md).
 
 ## Phím tắt
 
@@ -118,7 +118,7 @@ Agent hoặc script có thể dùng `nib changes` và `nib preview` để lấy 
 
 ```
 nib [PATH...]                       mở file/thư mục trong editor
-nib serve [PATH...] [options]       chạy web view chỉ đọc (mặc định: thư mục hiện tại, 127.0.0.1)
+nib serve [PATH...] [options]       chạy web view (mặc định: thư mục hiện tại, 127.0.0.1)
 nib preview PATH [--line N] [--diff] [--changes] [--json]
 nib changes [DIR] [--json]          link review thay đổi git của DIR
 nib status [--json]                 liệt kê server đang chạy
@@ -139,13 +139,14 @@ Dán vào AGENTS.md hoặc CLAUDE.md:
 ```
 ## Showing the human what to review
 Nib is installed. Do not paste long diffs into chat. Give the human a link instead.
+Full recipes: run `nib help agents` (or `nib agents`).
 - Changed files for review:   nib changes --json
 - A specific file and line:   nib preview path/to/file --line 42 --json
 - A specific file's diff:     nib preview path/to/file --diff --json
-Each command prints one JSON line with a "url" field (it starts a read-only loopback server if none runs).
-Show that url to the human. The server is read-only and expires after 8 hours.
-For a phone on Tailscale add: nib serve --tailscale --background --json
-Stop it when finished: nib serve --stop
+Each command prints one JSON line with a "url" field (it starts a loopback server if none runs).
+Show that url to the human. The server expires after 8 hours. Add --read-only when the human only wants to look.
+Human on a phone / another device: add --tailscale to the same command (127.0.0.1 links only work on this PC).
+Stop it when finished: nib stop
 Never print or log the token part of the url (?t=...) anywhere except to the human who asked.
 ```
 
@@ -162,7 +163,7 @@ MIT, xem [LICENSE](LICENSE). Tài sản của bên thứ ba giữ giấy phép r
 - Runtime C được liên kết tĩnh (`.cargo/config.toml`), không cần cài Visual C++ Redistributable.
 - Editor cơ bản: không multi-cursor, không code folding, không autocomplete, không LSP, không kiểm tra chính tả.
 - Tô màu tree-sitter chỉ cho file tối đa 1 MB; file lớn hơn dùng lexer đơn giản.
-- Web view mặc định chỉ đọc. `nib serve --allow-edit` bật chế độ ghi tùy chọn (stage, unstage, discard, commit, sửa file văn bản; không bao giờ có terminal). Chỉ chạy trên localhost hoặc địa chỉ Tailscale, và trình duyệt phải bấm "Enable editing" rồi nhập mã arm mà server in ra (`EDIT ENABLED - arm code: XXXX-XXXX`, cũng nằm trong `arm-code-<port>.txt` ở thư mục dữ liệu của Nib; hãy hỏi agent hoặc CLI để lấy mã). Mã không bao giờ gửi qua HTTP, nên token trong link chỉ đọc được, không ghi được. 15 phút không thao tác, tối đa 60 phút tính từ lần arm đầu tiên, mỗi lúc chỉ một phiên được arm. Mọi thao tác ghi được ghi thành một dòng JSON vào `audit.log` trong thư mục dữ liệu của Nib. `--lan` là HTTP thường.
+- Chế độ ghi (stage, unstage, discard, commit, sửa file văn bản, giải xung đột merge; không bao giờ có terminal) bật mặc định với `nib serve` trên localhost và `--tailscale` (link `nib preview` / `nib changes` chỉ đọc, trừ khi thêm `--allow-edit`); `--read-only` để tắt, `--lan` luôn chỉ đọc. Trình duyệt phải bấm "Enable editing" rồi nhập mã arm mà server in ra (`EDIT ENABLED - arm code: XXXX-XXXX`, cũng nằm trong `arm-code-<port>.txt` ở thư mục dữ liệu của Nib); mã không bao giờ gửi qua HTTP nên token trong link chỉ đọc được. Với `--tailscale`, thiết bị Tailscale của chính bạn (cùng người dùng theo `tailscale whois`, không gắn tag, không được chia sẻ vào) không cần mã, trong 30 phút không thao tác / tối đa 8 giờ; người khác vẫn cần mã. Khi dùng mã: 15 phút không thao tác, tối đa 60 phút tính từ lần arm đầu tiên, mỗi lúc chỉ một phiên được arm. Mọi thao tác ghi được ghi thành một dòng JSON vào `audit.log` trong thư mục dữ liệu của Nib. `--lan` là HTTP thường.
 - Tính năng git cần `git` trong PATH; blame và thao tác ghi chỉ hoạt động trong repo bạn đã đánh dấu tin cậy trong app.
 - Menu chuột phải, PATH và "Delete all data" ghi registry và PATH người dùng; hoàn tác được bằng `--uninstall-menu`, `--remove-path`, `--purge`.
 - Kiểm thử chủ yếu tự động kèm ảnh chụp trên một máy (Windows 11 build 26300). Một số hộp thoại và màn hình giao diện sáng chưa được kiểm tay.

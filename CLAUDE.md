@@ -1,0 +1,16 @@
+# Nib: notes for agents working on this repository
+
+## Build and test
+- Build: `CARGO_TARGET_DIR=target-build cargo build --release` (if `nib.exe` is open, the final copy fails with "failed to remove file"; the compile itself is fine).
+- Tests: `cargo test --release -p nib -p nib-hl -p nib-web`. UI scripting (`--script=...`, `cmp:A|B` opens a compare tab) needs `--features testhooks`; inside `--script` use forward slashes in paths (`\t`, `\n` are escapes).
+- Files keep their own line endings (some CRLF, some LF). Edit without converting them; check `git diff --stat` after scripted edits.
+
+## Desktop and web must stay in step (checked on every UI change)
+Nib has two front ends over the same data: the GPUI desktop app (`crates/nib`) and the browser view (`crates/nib-web`, `assets/app.js` + `app.css`, used on phones). A change to how code, diffs, compare or changes look or behave is not done until both are done and both are checked:
+- Syntax highlighting comes only from `crates/nib-hl`. Desktop: `hl.rs` (editor) and `review::syntax_for` (diff/compare tabs). Web: `nib-web/src/synhl.rs` sends `hl` spans in `/api/file`, `/api/diff`, `/api/compare`; `app.js paint()` draws them; token colours in `app.css` (`--tok-*`) equal `theme.rs` dark()/light(). Never add a second highlighter in JS or elsewhere.
+- Verify both: desktop by a screenshot of a diff and a compare tab (dark and light); web by a Playwright screenshot with an iPhone profile of `#/diff/...`, `#/changes/...` and `#/file/...` (dark and light), and count the `.t-*` spans.
+- Merge conflicts: one model, `nib-web/src/merge3.rs` (parse, choices, result text), used by the desktop merge view (`merge.rs`, rows coloured by the tab's `Hl`) and the web conflict view (`conflict.rs` + `/api/resolve`, `app.js conflictView`). Change conflict behaviour there, not in one front end.
+- Write mode: on by default for `nib serve` only (`preview`/`changes` read-only unless `--allow-edit`; `--read-only` off; `--lan` always read-only). Arm code everywhere, except owner devices on `--tailscale` (`tailscale whois` at the token swap, `Edit::trust_new_session`; bound to the peer address, 30 min idle / 8 h max). Keep `nib help`, `nib help agents` (`cli.rs AGENTS` = the block in `docs/agents.md`), README and docs/web-remote.md in step when it changes.
+
+## Showing the user something
+Use the CLI, not long pastes: `nib help agents` prints the recipes (`nib changes --tailscale --json` for a phone review). Details: docs/agents.md, docs/web-remote.md.

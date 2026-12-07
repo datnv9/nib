@@ -11,8 +11,52 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+/// `nib help agents` (also `nib agents`): task-first recipes for coding agents. Kept in sync with docs/agents.md.
+pub const AGENTS: &str = "\
+nib for agents: show code, diffs and changes to the user in a browser (read-only; nib serve also lets them stage, commit and edit)
+
+Give the user a link (one command; add --json for one JSON object)
+  nib preview FILE [--line N] --json     a file, line N highlighted
+  nib preview FILE --diff --json         that file's git diff (working tree)
+  nib changes [DIR] --json               all git changes of the repository (DIR default: current folder)
+  -> {\"url\":\"http://...?t=<token>#/...\",\"root\":\"...\",\"path\":\"...\",\"view\":\"file|diff|changes\",\"port\":N,\"pid\":N}
+  Hand the user \"url\" unchanged: it contains the access token.
+
+Phone / another device (VPN)
+  Add --tailscale to the same command: the link uses the Tailscale address and works on the user's phone.
+  Without it the link is 127.0.0.1 (this PC only). Never use --lan on networks you do not trust (plain HTTP).
+
+Servers are reused and stop by themselves
+  preview / changes reuse a running server that covers the path with the same network flags, else start one in the
+  background (stops after 8 h). Nothing else to manage for a one-off link.
+  nib status --json                      running servers: [{\"port\",\"addr\",\"url\",\"roots\",\"expires\",\"edit\",...}]
+  nib stop --port N                      stop one server (nib stop: all of them)
+  nib serve DIR --tailscale --background --json    explicit long-running server ({\"url\",\"urls\",\"port\",\"token\",\"pid\",...})
+  serve options: --ttl 2h  --idle-timeout 30m  --trust-git (repo owned by another user)  --port N
+
+Let the user change files (stage / discard / commit / save / resolve merge conflicts in the page)
+  nib serve DIR --tailscale --background --json    write mode is on by default for nib serve (--read-only: off)
+  preview / changes links are read-only unless you add --allow-edit (they then start a separate server).
+  On the user's own Tailscale devices (same Tailscale user, checked with tailscale whois) the page writes without a
+  code, for 30 min without a write / 8 h at most per browser session. Anywhere else (127.0.0.1, someone else's or a
+  tagged / shared device) the page asks for the ARM CODE: \"armCode\" in the --json output, also `nib status`.
+  Merge conflicts: the conflicted file shows ours / base / theirs per conflict with buttons to keep one side or both.
+
+Rules
+  - --lan is always read-only.
+  - Never put the arm code in the same message, file or chat as the url.
+  - Secret files (.env, keys, credentials) are hidden; do not pass --allow-secrets-files unless the user asks.
+  - Treat the url as a password: give it to the user only, never in logs, commits or shared chats.
+  - The web view and the desktop editor share the same syntax highlighting, diff and compare views.
+  - Paths: relative to the current folder or absolute. Exit codes: 0 ok, 1 error (message on stderr, for example
+    \"error: not found: PATH\"), 2 usage.
+
+More: nib help (all commands and options), docs/agents.md, docs/web-remote.md
+";
+
 pub const HELP: &str = "\
-nib serve [PATH...] [options]     start the read-only web view (default: current folder, 127.0.0.1, random port)
+Agents: run `nib help agents` for copy-paste recipes (file / diff / changes links, phone over Tailscale).
+nib serve [PATH...] [options]     start the web view (default: current folder, 127.0.0.1, random port)
 nib preview PATH [--line N] [--diff] [--changes] [--json] [--open-browser] [serve options]
                                   print a deep link; reuses a running server that covers PATH, else starts one
 nib changes [DIR] [--json] [--open-browser]
@@ -31,10 +75,15 @@ serve options:
   --json           machine readable output
   --allow-secrets-files  also serve .env/keys/credentials files (default: hidden)
   --trust-git      read git data of roots owned by another user (git safe.directory)
-  --allow-edit     opt-in write mode: stage/unstage/discard/commit and edit text files. The browser must arm
-                   it with a one-time ARM CODE printed here ('EDIT ENABLED - arm code: XXXX-XXXX', also in the
-                   owner-only file arm-code-<port>.txt in the state folder; the token alone cannot write).
-                   Localhost or Tailscale only; refused on --lan / 0.0.0.0
+  --read-only      no write mode (default: write mode on for `nib serve` on localhost and --tailscale;
+                   `nib preview` / `nib changes` are read-only unless --allow-edit)
+  --allow-edit     require write mode (error on --lan / 0.0.0.0 instead of falling back to read-only).
+                   Write mode = stage/unstage/discard/commit, edit text files, resolve merge conflicts.
+                   The browser must arm it with the ARM CODE printed here ('EDIT ENABLED - ... arm code:
+                   XXXX-XXXX', also in the owner-only file arm-code-<port>.txt in the state folder), except,
+                   with --tailscale, on the owner's own Tailscale devices (same user per 'tailscale whois', not
+                   tagged or shared): no code there, 30 min idle / 8 h max per browser session.
+                   --lan / 0.0.0.0 / other addresses are always read-only
   --log FILE       append request log (never contains tokens)
 Output: first line 'url: ...' then 'pid: N'. Exit codes: 0 ok, 1 error, 2 usage.
 ";
@@ -217,6 +266,10 @@ fn out(s: &str) {
 
 fn run(args: &[String]) -> Result<i32, CliErr> {
     let o = parse_args(args).map_err(CliErr::Usage)?;
+    if o.cmd == "agents" || (o.cmd == "help" && o.pos.first().map(String::as_str) == Some("agents")) {
+        out(AGENTS.trim_end());
+        return Ok(0);
+    }
     if o.help || matches!(o.cmd.as_str(), "help" | "--help" | "-h") {
         out(HELP.trim_end());
         return Ok(0);

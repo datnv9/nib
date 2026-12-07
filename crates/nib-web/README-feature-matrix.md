@@ -10,7 +10,7 @@
 | Git changes, diff, log, commit view | kept |
 | Compare two files | kept |
 | Terminal, rename/delete/new | off |
-| Edit text file, stage/unstage, discard, commit | off by default; opt-in `--allow-edit` (loopback/Tailscale only, armed per session with a console-only arm code, one armed session at a time, rate limits, JSON audit log) |
+| Edit text file, stage/unstage, discard, commit, resolve merge conflicts | on by default for `nib serve` on loopback/Tailscale; preview/changes links read-only unless `--allow-edit` (`--read-only` turns it off; LAN is always read-only). Armed per session with a console-only arm code, one armed session at a time; with `--tailscale` the owner's own devices (tailscale whois: same user, not tagged/shared) need no code, bound to their address, 30 min idle / 8 h max. Always: cookie session + CSRF, rate limits, JSON audit log |
 | Install/settings, reveal in explorer, open-with | off |
 
 Security: token or session cookie, Host allow-list, Origin checks on POST, path confinement (no symlinks/junctions/ADS), secrets blocklist, hardened git CLI, request limits. `.git` is never served.
