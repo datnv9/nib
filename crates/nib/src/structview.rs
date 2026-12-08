@@ -595,11 +595,10 @@ impl Nib {
         let key = k.key.as_str();
         let (ctrl, shift) = (k.modifiers.control && !k.modifiers.alt, k.modifiers.shift);
         if ctrl && key == "f" {
-            if let Some(sv) = self.sv_mut(id) { if tbl { sv.focus = Focus::Filter; } else { sv.search_open = true; sv.focus = Focus::Search; } sv.search.all = true; sv.filter.all = true; }
+            if let Some(sv) = self.sv_mut(id) { if tbl { sv.focus = Focus::Filter; } else { sv.search_open = true; sv.focus = Focus::Search; } sv.search.select_all(); sv.filter.select_all(); }
             cx.notify();
             return true;
         }
-        let clip = if ctrl && key == "v" { cx.read_from_clipboard().and_then(|c| c.text()) } else { None };
         if focus != Focus::None {
             match key {
                 "escape" => { if let Some(sv) = self.sv_mut(id) { sv.focus = Focus::None; if focus == Focus::Search { sv.search_open = false; sv.search = LineInput::default(); sv.matches.clear(); } } cx.notify(); return true; }
@@ -607,10 +606,10 @@ impl Nib {
                 "enter" => return true,
                 _ => {}
             }
-            if ctrl && key != "a" && key != "v" { return false; }
             let Some(sv) = self.sv_mut(id) else { return true };
             let inp = if focus == Focus::Filter { &mut sv.filter } else { &mut sv.search };
-            let changed = inp.key(key, k.key_char.as_deref(), ctrl, clip);
+            if ctrl && !matches!(key, "a" | "v" | "left" | "right" | "backspace" | "delete") && !(matches!(key, "c" | "x") && inp.has_sel()) { return false; }
+            let changed = inp.handle(k, cx);
             match (changed, focus) {
                 (Some(true), Focus::Filter) => self.sv_derive(id, cx),
                 (Some(true), _) => { sv.cur = 0; self.sv_research(id); self.sv_goto_match(id, cx); }
@@ -681,13 +680,13 @@ impl Nib {
             "delim" => { let d = match a { "auto" => None, "tab" => Some(b'\t'), "semi" => Some(b';'), "comma" => Some(b','), "pipe" => Some(b'|'), s => s.bytes().next() }; if let Some(sv) = self.sv_mut(id) { sv.delim = d; } self.sv_reparse(id, cx); return Some(500); }
             "header" => { self.sv_toggle_header(id, cx); return Some(500); }
             "sort" => self.sv_sort(id, num(a), cx),
-            "filter" => { if let Some(sv) = self.sv_mut(id) { sv.filter.set(a); sv.filter.all = false; } self.sv_derive(id, cx); }
+            "filter" => { if let Some(sv) = self.sv_mut(id) { sv.filter.set(a); sv.filter.deselect(); } self.sv_derive(id, cx); }
             "cell" => { let p: Vec<usize> = a.split(':').map(num).collect(); if p.len() == 2 { let r = match self.sv_ref(id).map(|s| &s.body) { Some(Body::Table(ts)) => ts.order.get(p[0]).copied(), _ => None }; if let Some(r) = r { self.sv_pick(id, r, p[1], cx); } } }
             "copy" => self.sv_copy(id, a == "row", cx),
             "expand" => match a { "all" => self.sv_expand(id, None, cx), "collapse" => self.sv_expand(id, Some(1), cx), n => self.sv_expand(id, Some(num(n)), cx) },
             "sel" => { if let Some(n) = find(self, a) { self.sv_select_node(id, n, cx); } }
             "toggle" => { if let Some(n) = find(self, a) { self.sv_toggle(id, n); cx.notify(); } }
-            "search" => { if let Some(sv) = self.sv_mut(id) { sv.search_open = true; sv.focus = Focus::Search; sv.search.set(a); sv.search.all = false; sv.cur = 0; } self.sv_research(id); self.sv_goto_match(id, cx); }
+            "search" => { if let Some(sv) = self.sv_mut(id) { sv.search_open = true; sv.focus = Focus::Search; sv.search.set(a); sv.search.deselect(); sv.cur = 0; } self.sv_research(id); self.sv_goto_match(id, cx); }
             "next" => self.sv_step(id, true, cx),
             "prev" => self.sv_step(id, false, cx),
             "menu" => { if let Some(n) = find(self, a) { self.sv_menu_open(id, point(px(420.), px(240.)), n, cx); } }
@@ -761,13 +760,11 @@ impl Nib {
     }
 
     fn sv_input(&self, id: &'static str, inp: &LineInput, ph: &str, focused: bool, w: f32, p: Palette, fid: u64, which: Focus, cx: &mut Context<Self>) -> Stateful<Div> {
-        let b = inp.text.char_indices().nth(inp.cur).map(|x| x.0).unwrap_or(inp.text.len());
-        let caret = || div().w(px(1.)).h(px(14.)).flex_none().bg(p.fg);
         div().id(id).h(px(24.)).w(px(w)).flex_none().px_2().flex().items_center().overflow_hidden().whitespace_nowrap().rounded(px(theme::CTRL)).bg(p.editor)
             .border_1().border_color(if focused { p.accent } else { p.border }).text_xs().text_color(p.fg).cursor_text().tooltip(crate::tip(match id { "sv-filter" => "Type to show only rows that contain this text in any column; Esc clears", "sv-search" => "Type to highlight keys and values containing this text; use the arrows to jump between matches", _ => "Text input" }))
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| { this.find_active = false; this.tree_focus = false; if let Some(sv) = this.sv_mut(fid) { sv.focus = which; } cx.stop_propagation(); cx.notify(); }))
             .child(if inp.text.is_empty() && !focused { div().text_color(p.fg_dim).child(ph.to_string()).into_any_element() }
-                   else { h_flex().child(inp.text[..b].to_string()).children(focused.then(caret)).child(inp.text[b..].to_string()).into_any_element() })
+                   else { crate::input::text_row(inp, focused, p, 14., None).into_any_element() })
     }
 
     fn sv_toolbar(&self, ti: usize, p: Palette, cx: &mut Context<Self>) -> Div {

@@ -102,6 +102,9 @@ pub struct State {
     pub instance: String,
     pub git_jobs: AtomicUsize,
     pub heavy_jobs: AtomicUsize,
+    /// Latest /api/search id per client address: a newer search from the same address stops the older scan
+    /// (an aborted browser fetch does not close the server-side work otherwise).
+    pub search_gen: Mutex<HashMap<IpAddr, Arc<std::sync::atomic::AtomicU64>>>,
     pub git_tops: Mutex<HashMap<usize, (PathBuf, String)>>,
     pub log: Option<Mutex<std::fs::File>>,
     pub quiet: bool,
@@ -228,6 +231,7 @@ pub fn start(cfg: Config) -> Result<Running, String> {
         instance: sys::random_hex(12)?,
         git_jobs: AtomicUsize::new(0),
         heavy_jobs: AtomicUsize::new(0),
+        search_gen: Mutex::new(HashMap::new()),
         git_tops: Mutex::new(HashMap::new()),
         log,
         quiet: cfg.quiet,
@@ -658,6 +662,8 @@ fn route(st: &State, req: &Request, kind: AuthKind) -> Response {
         (true, "/api/changes") => api::changes(st, req),
         (true, "/api/diff") => api::diff(st, req),
         (true, "/api/log") => api::log(st, req),
+        (true, "/api/branches") => api::branches(st, req),
+        (true, "/api/range") => api::range(st, req),
         (true, "/api/commit") => api::commit(st, req),
         (true, "/api/compare") => api::compare(st, req),
         (true, "/api/conflict") => crate::conflict::get(st, req),
@@ -682,7 +688,7 @@ fn route(st: &State, req: &Request, kind: AuthKind) -> Response {
                 Ok(Response::json(200, &serde_json::json!({ "ok": true })))
             }
         }
-        (_, "/api/info" | "/api/tree" | "/api/file" | "/raw" | "/api/render" | "/api/structured" | "/api/changes" | "/api/diff" | "/api/log" | "/api/commit" | "/api/compare" | "/api/search" | "/api/sqlite/tables" | "/api/sqlite/page" | "/api/sqlite/query" | "/api/preview/open" | "/api/shutdown" | "/api/edit/read" | "/api/arm" | "/api/disarm" | "/api/stage" | "/api/unstage" | "/api/discard" | "/api/save" | "/api/conflict" | "/api/resolve") => {
+        (_, "/api/info" | "/api/tree" | "/api/file" | "/raw" | "/api/render" | "/api/structured" | "/api/changes" | "/api/diff" | "/api/log" | "/api/branches" | "/api/range" | "/api/commit" | "/api/compare" | "/api/search" | "/api/sqlite/tables" | "/api/sqlite/page" | "/api/sqlite/query" | "/api/preview/open" | "/api/shutdown" | "/api/edit/read" | "/api/arm" | "/api/disarm" | "/api/stage" | "/api/unstage" | "/api/discard" | "/api/save" | "/api/conflict" | "/api/resolve") => {
             Err(ApiErr::new(405, "method not allowed"))
         }
         _ => Err(ApiErr::new(404, "not found")),

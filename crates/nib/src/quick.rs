@@ -133,11 +133,9 @@ impl Nib {
                 q.sel = if n == 0 { 0 } else if k.key == "down" { (q.sel + 1) % n } else { (q.sel + n - 1) % n };
                 q.scroll.scroll_to_item(q.sel);
             },
-            key => {
-                let ctrl = k.modifiers.control && !k.modifiers.alt;
-                let clip = if ctrl && key == "v" { cx.read_from_clipboard().and_then(|c| c.text()) } else { None };
+            _ => {
                 if let Some(q) = self.qs.as_mut() {
-                    if q.inp.key(key, k.key_char.as_deref(), ctrl, clip) == Some(true) { q.sel = 0; q.scroll.scroll_to_item(0); }
+                    if q.inp.handle(k, cx) == Some(true) { q.sel = 0; q.scroll.scroll_to_item(0); }
                 }
             }
         }

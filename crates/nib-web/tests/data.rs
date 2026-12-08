@@ -196,6 +196,10 @@ fn search_endpoint() {
     println!("{t}");
     assert!(t.contains("a.txt"));
     assert!(!t.contains("skipme") && !t.contains(".env"), "ignored/secret excluded");
+    // every match on a line is listed in `ms` as [col, len] (characters)
+    let j = g("q=needle").json();
+    let l3 = j["hits"].as_array().unwrap().iter().find(|h| h["line"] == 3).expect("line 3");
+    assert_eq!(l3["ms"], serde_json::json!([[1, 6], [14, 6]]));
     assert_eq!(g("q=").status, 400);
     assert_eq!(g("q=(&regex=1").status, 400);
     assert!(!g("q=hunter2").text().contains(".env"));
@@ -338,6 +342,110 @@ fn commit_diff_hides_quoted_and_renamed_secrets() {
     assert!(!t.contains("PRIVATE-A") && !t.contains("PRIVATE-B"), "secret content leaked: {t}");
     let c = bearer(a, &format!("/api/commit?root=r0&hash={h}"), TOKEN).text();
     assert!(!c.contains("PRIVATE-A") && !c.contains("PRIVATE-B"), "secret content leaked: {c}");
+    s.stop();
+    s.wait();
+}
+
+#[test]
+fn branches_log_ref_and_range() {
+    let d = fixture("gitrange");
+    git(&d, &["init", "-q", "-b", "main"]);
+    git(&d, &["add", "-f", "."]);
+    git(&d, &["commit", "-q", "-m", "base commit"]);
+    git(&d, &["checkout", "-q", "-b", "feat/x"]);
+    std::fs::write(d.join("src/main.rs"), "fn main() {
+    println!(\"feature\");
+}
+").unwrap();
+    std::fs::write(d.join("added.txt"), "one
+").unwrap();
+    std::fs::write(d.join(".env"), "SECRET=changed-secret
+").unwrap();
+    git(&d, &["add", "-f", "."]);
+    git(&d, &["commit", "-q", "-m", "feature commit"]);
+    // an unrelated branch (no common ancestor with main)
+    git(&d, &["checkout", "-q", "--orphan", "lone"]);
+    git(&d, &["rm", "-q", "-rf", "--cached", "."]);
+    std::fs::write(d.join("lone.txt"), "lone
+").unwrap();
+    git(&d, &["add", "lone.txt"]);
+    git(&d, &["commit", "-q", "-m", "lone"]);
+    std::fs::remove_file(d.join("lone.txt")).unwrap();
+    git(&d, &["checkout", "-q", "-f", "main"]);
+    // main moves on after feat/x forked
+    std::fs::write(d.join("mainonly.txt"), "m
+").unwrap();
+    git(&d, &["add", "mainonly.txt"]);
+    git(&d, &["commit", "-q", "-m", "main only"]);
+    let s = start(&d);
+    let a = s.addr;
+    let g = |p: &str| bearer(a, p, TOKEN);
+    let b = g("/api/branches?root=r0");
+    assert_eq!(b.status, 200, "{}", b.text());
+    let b = b.json();
+    assert_eq!(b["current"], "main");
+    let names: Vec<&str> = b["local"].as_array().unwrap().iter().map(|x| x["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["feat/x", "lone", "main"]);
+    assert_eq!(b["remote"].as_array().unwrap().len(), 0);
+    // log of another branch
+    let l = g("/api/log?root=r0&ref=feat/x&n=5").text();
+    assert!(l.contains("feature commit"), "{l}");
+    assert!(!g("/api/log?root=r0&n=5").text().contains("feature commit"));
+    for bad in ["-x", "--output=/tmp/nibweb-x", "HEAD:.env", "nope", "a%20b", "HEAD@%7B1%7D", "stash@%7B0%7D", "refs/notes/x", "refs/stash"] {
+        let r = g(&format!("/api/log?root=r0&ref={bad}"));
+        assert!(r.status == 400 || r.status == 404, "{bad}: {}", r.status);
+    }
+    // full names work, reflog / stash / notes namespaces do not
+    assert!(g("/api/log?root=r0&ref=refs/heads/feat/x&n=5").text().contains("feature commit"));
+    assert_eq!(g("/api/log?root=r0&ref=HEAD&n=5").status, 200);
+    assert_eq!(g("/api/log?root=r0&ref=HEAD@%7B1%7D").status, 400);
+    assert!(matches!(g("/api/log?root=r0&ref=refs/notes/x").status, 400 | 404));
+    // range: files of main...feat/x, secrets hidden
+    let paths_of = |q: &str| -> (Value, Vec<String>) {
+        let r = g(&format!("/api/range?root=r0&{q}"));
+        assert_eq!(r.status, 200, "{q}: {}", r.text());
+        let j = r.json();
+        let p = j["files"].as_array().unwrap().iter().map(|x| x["path"].as_str().unwrap().to_string()).collect();
+        (j, p)
+    };
+    // all differences (default) also lists what main changed; mode=fork only what feat/x changed
+    let (j, all) = paths_of("base=main&head=feat/x");
+    assert_eq!(all, ["added.txt", "mainonly.txt", "src/main.rs"], "{j}");
+    assert_eq!(j["fork"], false);
+    let (r, paths) = paths_of("base=main&head=feat/x&mode=fork");
+    assert_eq!(paths, ["added.txt", "src/main.rs"], "{r}");
+    assert_eq!((r["fork"].clone(), r["fell"].clone()), (Value::Bool(true), Value::Bool(false)));
+    assert!(r["commits"].as_u64().unwrap_or(0) >= 1, "{r}");
+    assert_eq!(j["commits"], Value::Null);
+    // the other way round: only what main changed since feat/x forked (one commit)
+    let (m, mp) = paths_of("base=feat/x&head=main&mode=fork");
+    assert_eq!((mp, m["commits"].as_u64()), (vec!["mainonly.txt".to_string()], Some(1)), "{m}");
+    // no common ancestor: fork falls back to all differences
+    let (j, p) = paths_of("base=main&head=lone&mode=fork");
+    assert_eq!((j["fork"].clone(), j["fell"].clone()), (Value::Bool(false), Value::Bool(true)));
+    assert!(p.contains(&"lone.txt".to_string()), "{j}");
+    // against the working tree
+    std::fs::write(d.join("mainonly.txt"), "m
+edited
+").unwrap();
+    let (j, p) = paths_of("base=main&head=worktree");
+    assert_eq!((p, j["head"].as_str()), (vec!["mainonly.txt".to_string()], Some("worktree")));
+    let t = g("/api/diff?root=r0&base=main&head=worktree&path=mainonly.txt").json();
+    assert!(t["unified"].as_str().unwrap().contains("+edited"), "{t}");
+    assert_eq!(r["files"][0]["status"], "A");
+    let (bh, hh) = (r["base"].as_str().unwrap(), r["head"].as_str().unwrap());
+    assert_eq!((bh.len(), hh.len()), (40, 40));
+    for (p, want) in [(format!("/api/diff?root=r0&base={bh}&head={hh}&mode=fork&path=src/main.rs"), "+    println!(\"feature\");"), ("/api/diff?root=r0&base=main&head=feat/x&mode=fork".to_string(), "+one")] {
+        let t = g(&p);
+        assert_eq!(t.status, 200, "{p}");
+        let t = t.json()["unified"].as_str().unwrap().to_string();
+        assert!(t.contains(want), "{t}");
+        assert!(!t.contains("changed-secret"), "blocked file leaked in range diff");
+    }
+    assert_eq!(g("/api/diff?root=r0&base=main").status, 400);
+    assert_eq!(g("/api/range?root=r0&base=main&head=-x").status, 400);
+    assert_eq!(g("/api/range?root=r0&base=main&head=nope").status, 404);
+    assert_eq!(g("/api/range?root=r0&base=main").status, 400);
     s.stop();
     s.wait();
 }

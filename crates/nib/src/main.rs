@@ -16,6 +16,7 @@ mod quick;
 mod fileicons;
 mod fsys;
 mod git;
+mod gitview;
 mod hl;
 mod ime;
 mod input;
@@ -68,7 +69,8 @@ enum Dialog { Msg(String, String), Purge, /// Git is missing: download portable 
     Link(String), /// Confirm running a page's scripts in the webview preview (tab id).
     Scripts(u64), /// 'Share over web' (see cli.rs).
     Share(cli::Share), /// Default-editor result: text, registered, some types picked for another app in Windows.
-    Assoc(String, bool, bool) }
+    Assoc(String, bool, bool), /// Confirm 'Replace all' in the folder search: matches, files, open tabs among them.
+    ReplaceAll(usize, usize, usize) }
 
 /// What was given on the command line.
 #[derive(Clone)]
@@ -158,7 +160,36 @@ struct Find {
     exc: LineInput,
     use_ignore: bool,
     show_filters: bool,
+    /// Folder search while typing (300 ms debounce) instead of on Enter; saved in settings.
+    live: bool,
+    /// Bumped on every query change and every run; a pending debounce timer only fires if it still matches.
+    live_gen: u64,
+    /// Files (relative path) whose hits are folded in the result list.
+    collapsed: std::collections::HashSet<String>,
+    groups: Vec<search::Group>,
+    /// Flattened list rows (file headers + hits) the virtual list draws.
+    frows: Vec<search::FRow>,
+    /// Regex and options of the run that produced `hits` (used for the replacement preview and the replace itself).
+    hit_re: Option<regex::bytes::Regex>,
+    hit_opts: Opts,
+    /// `live_gen` value the current `hits` were computed under; the hits are actionable only while it still equals `live_gen`.
+    hits_gen: u64,
+    /// Bumped whenever `hits` changes (new results, dismiss, clear); the confirm dialog remembers it.
+    hits_ver: u64,
+    dlg_ver: u64,
+    /// Where each file's hits came from (tab buffer + version, or disk).
+    srcs: std::collections::HashMap<PathBuf, search::Src>,
+    /// Files skipped by the last search because their text is not UTF-8.
+    skipped_files: usize,
+    /// A folder replace is running in the background.
+    rep_busy: bool,
+    /// Result of the last folder replace, shown under the result summary.
+    rep_notice: Option<String>,
 }
+
+/// Which folder-search hits a replace or dismiss acts on: every hit, the hits of file group n, or one hit.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum RScope { All, File(usize), One(usize) }
 
 struct Nib {
     wv: Rc<webview::Wv>,
@@ -194,6 +225,7 @@ struct Nib {
     /// File changed on disk before save: (tab, close tab afterwards).
     conflict: Option<(u64, bool)>,
     side_changes: bool,
+    gv: gitview::GitView,
     git_root: Option<PathBuf>,
     /// Session-only trust for running git in this folder: None = not asked yet.
     git_trust: Option<bool>,
@@ -298,11 +330,13 @@ impl Nib {
                 q: LineInput::default(), r: LineInput::default(), opts: Opts::default(), focus: FF::Q, replace: false,
                 matches: Arc::new(vec![]), capped: false, cur: None, err: None, busy: false, gen: 0, select_next: false, pending_replace: false,
                 hits: vec![], hit_files: 0, hit_capped: false, folder_busy: false, folder_done: false, cancel: Arc::new(AtomicBool::new(false)), scan_cancel: Arc::new(AtomicBool::new(false)), notice: None,
-                inc: { let mut i = LineInput::default(); i.set(&saved.search_include); i.all = false; i }, exc: { let mut i = LineInput::default(); i.set(&saved.search_exclude); i.all = false; i },
+                inc: { let mut i = LineInput::default(); i.set(&saved.search_include); i.deselect(); i }, exc: { let mut i = LineInput::default(); i.set(&saved.search_exclude); i.deselect(); i },
                 use_ignore: saved.search_use_ignore, show_filters: false,
+                live: saved.search_live, live_gen: 0, collapsed: Default::default(), groups: vec![], frows: vec![],
+                hit_re: None, hit_opts: Opts::default(), rep_busy: false, rep_notice: None, hits_gen: 0, hits_ver: 0, dlg_ver: 0, srcs: Default::default(), skipped_files: 0,
             },
             find_open: false, side_search: false, find_active: false, confirm: None, quit_confirm: false, conflict: None, tab_seq: 0,
-            side_changes: false, git_root: None, git_trust: None, git_op_err: None, changes: vec![], sel_dir: Default::default(), deco: Default::default(), dots: Default::default(), ch_coll: 0, crows: vec![], changes_scroll: UniformListScrollHandle::new(), git_busy: false, git_again: false, git_err: None, git_offered: false, sel_change: None,
+            side_changes: false, gv: Default::default(), git_root: None, git_trust: None, git_op_err: None, changes: vec![], sel_dir: Default::default(), deco: Default::default(), dots: Default::default(), ch_coll: 0, crows: vec![], changes_scroll: UniformListScrollHandle::new(), git_busy: false, git_again: false, git_err: None, git_offered: false, sel_change: None,
             term: None, term_open: false, term_focus: false, term_h: 260.0, term_drag: false, term_sel: false, term_seq: 0, tcw: 7.8, vp_w: 0.0, term_bounds: Rc::new(Cell::new(Bounds::default())),
             pref: saved.dark, saved: saved.clone(), vp_h: 0.0, theme_touched: false, menu: None, menu_b: (0..MENUS.len()).map(|_| Rc::new(Cell::new(Bounds::default()))).collect(), dialog: None,
             icon: Arc::new(Image::from_bytes(ImageFormat::Png, ICON_PNG.to_vec())), last_title: String::new(), purged: false,
@@ -907,6 +941,8 @@ impl Nib {
 
     fn folder_search(&mut self, cx: &mut Context<Self>) {
         let Some(root) = self.root.clone() else { return };
+        self.find.live_gen += 1;
+        let gen = self.find.live_gen;
         self.find.cancel.store(true, Ordering::Relaxed);
         let cancel = Arc::new(AtomicBool::new(false));
         self.find.cancel = cancel.clone();
@@ -918,16 +954,238 @@ impl Nib {
         if filters.validate().is_some() { self.find.show_filters = true; cx.notify(); return; }
         self.find.folder_busy = true;
         self.find.folder_done = false;
+        let opts = self.find.opts;
+        let snaps = self.tab_snaps();
         cx.spawn(async move |this, cx| {
             let c2 = cancel.clone();
-            let res = cx.background_spawn(async move { search::search_folder_f(&root, &re, &filters, &c2) }).await;
+            let re2 = re.clone();
+            let (res, hits, srcs) = cx.background_spawn(async move {
+                let mut res = search::search_folder_f(&root, &re, &filters, &c2);
+                let (hits, srcs) = search::overlay(std::mem::take(&mut res.hits), &snaps, &re);
+                (res, hits, srcs)
+            }).await;
             this.update(cx, |t, cx| {
                 if cancel.load(Ordering::Relaxed) { return; }
-                t.find.hits = res.hits; t.find.hit_files = res.files; t.find.hit_capped = res.capped;
+                t.find.hits = hits; t.find.srcs = srcs; t.find.hits_gen = gen; t.find.hits_ver += 1; t.find.skipped_files = res.skipped;
+                t.find.hit_files = res.files; t.find.hit_capped = res.capped;
+                t.find.hit_re = Some(re2); t.find.hit_opts = opts;
                 t.find.folder_busy = false; t.find.folder_done = true;
+                t.rebuild_frows();
+                t.find.hit_files = t.find.groups.len();
                 cx.notify();
             }).ok();
         }).detach();
+        cx.notify();
+    }
+
+    /// Regroup the hits by file and flatten them into list rows (after new results or a fold change).
+    fn rebuild_frows(&mut self) {
+        let f = &mut self.find;
+        f.groups = search::group_hits(&f.hits);
+        f.frows = search::flatten_rows(&f.groups, &f.collapsed);
+    }
+
+    /// Snapshots of the open file tabs (rope clones, cheap) for the background scan: files open in an editable tab take
+    /// their hits from the buffer, so unsaved edits are searched and replaced against the buffer, not the stale disk text.
+    fn tab_snaps(&self) -> Vec<search::TabSnap> {
+        self.tabs.iter().filter(|t| !t.x.mirror && t.diff.is_none()).filter_map(|t| match &t.buf {
+            Buf::Edit(ed) => Some(search::TabSnap { path: t.path.clone(), id: t.id, snap: search::Snap::Edit(ed.version, ed.rope.clone()) }),
+            Buf::Map(_) => Some(search::TabSnap { path: t.path.clone(), id: t.id, snap: search::Snap::Map }),
+            Buf::Err(_) => None,
+        }).collect()
+    }
+
+    /// State of the open tab on `path` right now, for `search::src_ok`.
+    fn tab_now(&self, path: &std::path::Path) -> search::TabNow {
+        match self.tabs.iter().find(|t| !t.x.mirror && t.diff.is_none() && t.path == path) {
+            None => search::TabNow::None,
+            Some(t) => match &t.buf { Buf::Map(_) => search::TabNow::Map(t.id), Buf::Edit(e) => search::TabNow::Edit(t.id, e.version), Buf::Err(_) => search::TabNow::Other },
+        }
+    }
+
+    /// The listed hits belong to the last finished search and nothing is running or pending: only then they may be replaced.
+    fn hits_current(&self) -> bool {
+        !self.find.folder_busy && !self.find.rep_busy && self.find.hits_gen == self.find.live_gen
+    }
+
+    fn scope_range(&self, scope: RScope) -> std::ops::Range<usize> {
+        match scope {
+            RScope::All => 0..self.find.hits.len(),
+            RScope::File(gi) => self.find.groups.get(gi).map(|g| g.start..g.start + g.len).unwrap_or(0..0),
+            RScope::One(hi) => if hi < self.find.hits.len() { hi..hi + 1 } else { 0..0 },
+        }
+    }
+
+    /// Remove hits from the result list (nothing on disk changes); a new search brings them back.
+    fn dismiss_hits(&mut self, scope: RScope, cx: &mut Context<Self>) {
+        let r = self.scope_range(scope);
+        if r.is_empty() { return; }
+        self.find.hits.drain(r);
+        self.find.hits_ver += 1;
+        self.rebuild_frows();
+        self.find.hit_files = self.find.groups.len();
+        cx.notify();
+    }
+
+    /// Top "Replace all": ask first, with the counts.
+    fn ask_replace_all(&mut self, cx: &mut Context<Self>) {
+        if !self.hits_current() || self.find.hit_re.is_none() || self.find.hits.is_empty() { return; }
+        let tabs = self.find.groups.iter().filter(|g| self.tabs.iter().any(|t| !t.x.mirror && t.diff.is_none() && t.path == g.path)).count();
+        self.find.dlg_ver = self.find.hits_ver;
+        self.dialog = Some(Dialog::ReplaceAll(self.find.hits.len(), self.find.groups.len(), tabs));
+        cx.notify();
+    }
+
+    /// OK in the "Replace all" dialog: only when the list is still the one the dialog counted (live search may have swapped it).
+    fn confirm_replace_all(&mut self, cx: &mut Context<Self>) {
+        if self.find.dlg_ver != self.find.hits_ver || !self.hits_current() {
+            self.find.rep_notice = Some("The results changed while the dialog was open; nothing was replaced. Check the list and try again.".into());
+            cx.notify();
+            return;
+        }
+        self.replace_hits(RScope::All, cx);
+    }
+
+    /// Replace the hits of `scope` with the replacement text. Every hit is verified against the current bytes first
+    /// (changed ones are skipped and reported). Files open in a tab are edited in the tab buffer (one undo step per file,
+    /// tab marked modified, not saved); the others are rewritten atomically in their own encoding and line endings.
+    /// Afterwards the search runs again.
+    fn replace_hits(&mut self, scope: RScope, cx: &mut Context<Self>) {
+        if !self.hits_current() { return; }
+        let Some(re) = self.find.hit_re.clone() else { return };
+        let (rep, o) = (self.find.r.text.clone(), self.find.hit_opts);
+        let r = self.scope_range(scope);
+        if r.is_empty() { return; }
+        let mut jobs: Vec<(PathBuf, Vec<Hit>)> = vec![];
+        for h in &self.find.hits[r] {
+            match jobs.last_mut() { Some((p, v)) if *p == h.path => v.push(h.clone()), _ => jobs.push((h.path.clone(), vec![h.clone()])) }
+        }
+        let (mut applied, mut skipped, mut files, mut tabs) = (0usize, 0usize, 0usize, 0usize);
+        let mut errs: Vec<String> = vec![];
+        let mut disk: Vec<(PathBuf, Vec<(u64, usize)>)> = vec![];
+        for (path, hs) in jobs {
+            // Hits are tied to what they were found in: skip the file when its tab was opened, edited or closed since the search.
+            let src = self.find.srcs.get(&path).copied();
+            if !src.is_some_and(|s| search::src_ok(s, self.tab_now(&path))) {
+                skipped += hs.len();
+                errs.push(format!("{}: the file or its tab changed since the search, skipped", name_of(&path)));
+                continue;
+            }
+            let ti = self.tabs.iter().position(|t| !t.x.mirror && t.diff.is_none() && t.path == path);
+            match ti {
+                Some(i) => match self.replace_in_tab(i, &hs, &re, &rep, &o) {
+                    Some((a, s)) => { applied += a; skipped += s; if a > 0 { files += 1; tabs += 1; } }
+                    None => { skipped += hs.len(); errs.push(format!("{}: the open tab cannot be edited (read-only or too large)", name_of(&path))); }
+                },
+                None => disk.push((path, hs.iter().map(|h| (h.start, h.mlen)).collect())),
+            }
+        }
+        self.find.rep_busy = true;
+        self.find.live_gen += 1; // the listed hits are stale from now on
+        self.find.rep_notice = Some("Replacing…".into());
+        cx.spawn(async move |this, cx| {
+            let out = cx.background_spawn(async move {
+                let (mut a, mut sk, mut f) = (0usize, 0usize, 0usize);
+                let mut errs: Vec<String> = vec![];
+                for (path, hs) in disk {
+                    let before = buf::stamp_of(&path);
+                    let data = match std::fs::read(&path) { Ok(d) => d, Err(e) => { errs.push(format!("{}: {e}", name_of(&path))); sk += hs.len(); continue } };
+                    let r = search::apply_replace(&data, &hs, &re, &rep, &o);
+                    sk += r.skipped;
+                    if r.applied == 0 { continue; }
+                    if buf::stamp_of(&path) != before { errs.push(format!("{}: changed while replacing, left untouched", name_of(&path))); sk += r.applied; continue; }
+                    match buf::atomic_write_bytes(&path, &r.bytes) {
+                        Ok(()) => { a += r.applied; f += 1; }
+                        Err(e) => { errs.push(format!("{}: {e}", name_of(&path))); sk += r.applied; }
+                    }
+                }
+                (a, sk, f, errs)
+            }).await;
+            this.update(cx, |t, cx| {
+                applied += out.0; skipped += out.1; files += out.2; errs.extend(out.3);
+                let mut m = format!("Replaced {applied} match{} in {files} file{}", if applied == 1 { "" } else { "es" }, if files == 1 { "" } else { "s" });
+                if tabs > 0 { m += &format!("; {tabs} open tab{} edited, not saved", if tabs == 1 { "" } else { "s" }); }
+                if skipped > 0 { m += &format!("; {skipped} skipped (changed since the search or not editable)"); }
+                if let Some(e) = errs.first() { m += &format!("; {e}"); }
+                t.find.rep_notice = Some(m);
+                t.find.rep_busy = false;
+                t.folder_search(cx);
+                cx.notify();
+            }).ok();
+        }).detach();
+        cx.notify();
+    }
+
+    /// Replace the hits `hs` (all of one file) inside open tab `i`. Some((applied, skipped)); None when the tab cannot be edited.
+    fn replace_in_tab(&mut self, i: usize, hs: &[Hit], re: &regex::bytes::Regex, rep: &str, o: &Opts) -> Option<(usize, usize)> {
+        let t = self.tabs.get_mut(i)?;
+        let mut from_disk_bytes = false;
+        if let Buf::Map(d) = &t.buf {
+            if d.size > EDIT_LIMIT { return None; }
+            let mut e = Editor::from_bytes(d.bytes()).ok()?;
+            e.stamp = d.stamp;
+            t.buf = Buf::Edit(e);
+            from_disk_bytes = true;
+        }
+        let Buf::Edit(ed) = &mut t.buf else { return None };
+        let text = ed.rope.to_string();
+        // Hits found on the disk copy count the BOM as a char of line 0; the rope has no BOM.
+        let bom = from_disk_bytes && ed.enc == buf::Enc::Utf8Bom;
+        let lc: Vec<(usize, usize)> = hs.iter().map(|h| (h.line, if bom && h.line == 0 { h.col.saturating_sub(1) } else { h.col })).collect();
+        let offs = search::line_col_to_byte(&text, &lc);
+        let mut valid = vec![];
+        let mut skipped = 0;
+        for (h, b) in hs.iter().zip(offs) { match b { Some(b) => valid.push((b as u64, h.mlen)), None => skipped += 1 } }
+        let r = search::apply_replace(text.as_bytes(), &valid, re, rep, o);
+        skipped += r.skipped;
+        if r.applied > 0 {
+            let Ok(new) = String::from_utf8(r.bytes) else { return Some((0, skipped + r.applied)) };
+            let sel = (ed.idx(t.sel.anchor), ed.idx(t.sel.head));
+            ed.replace_whole(&text, &new, sel);
+            let (a, h) = ed.after_idx(sel);
+            t.sel = Sel { anchor: ed.pos(a), head: ed.pos(h) };
+            t.goal = None;
+            t.hint = None;
+        }
+        Some((r.applied, skipped))
+    }
+
+    fn toggle_group(&mut self, gi: usize, cx: &mut Context<Self>) {
+        let Some(g) = self.find.groups.get(gi) else { return };
+        let rel = g.rel.clone();
+        if !self.find.collapsed.remove(&rel) { self.find.collapsed.insert(rel); }
+        self.rebuild_frows();
+        cx.notify();
+    }
+
+    /// The query, a filter or an option changed in the folder search: with live search on, run it after 300 ms of quiet
+    /// (an empty query just clears the list); with Enter mode on, nothing runs until Enter.
+    fn folder_live_changed(&mut self, cx: &mut Context<Self>) {
+        if !self.find.live { return; }
+        self.find.live_gen += 1;
+        let g = self.find.live_gen;
+        if self.find.q.text.is_empty() {
+            self.find.cancel.store(true, Ordering::Relaxed);
+            self.find.hits.clear(); self.find.hits_ver += 1; self.find.hit_files = 0; self.find.hit_capped = false;
+            self.find.folder_busy = false; self.find.folder_done = false; self.find.err = None;
+            self.rebuild_frows();
+            cx.notify();
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
+            this.update(cx, |t, cx| { if t.find.live_gen == g && t.side_search { t.folder_search(cx); } }).ok();
+        }).detach();
+    }
+
+    fn set_live(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.find.live = on;
+        self.save_settings();
+        if on { self.folder_live_changed(cx); } else {
+            let cur = self.hits_current();
+            self.find.live_gen += 1; // drops a pending debounce
+            if cur { self.find.hits_gen = self.find.live_gen; }
+        }
         cx.notify();
     }
 
@@ -969,10 +1227,13 @@ impl Nib {
             }
             "f3" => { self.find_step(!shift, cx); return; }
             "tab" | "down" | "up" if folder => {
-                if self.find.show_filters {
-                    let order = [FF::Q, FF::Inc, FF::Exc];
+                let mut order = vec![FF::Q];
+                if self.find.replace { order.push(FF::R); }
+                if self.find.show_filters { order.push(FF::Inc); order.push(FF::Exc); }
+                if order.len() > 1 {
+                    let n = order.len();
                     let at = order.iter().position(|f| *f == self.find.focus).unwrap_or(0);
-                    self.find.focus = order[if shift { (at + 2) % 3 } else { (at + 1) % 3 }];
+                    self.find.focus = order[if shift { (at + n - 1) % n } else { (at + 1) % n }];
                     cx.notify();
                 }
                 return;
@@ -980,20 +1241,20 @@ impl Nib {
             "tab" | "down" | "up" => { if self.find.replace && !folder { self.find.focus = if self.find.focus == FF::Q { FF::R } else { FF::Q }; cx.notify(); } return; }
             _ => {}
         }
-        let clip = if ctrl && key == "v" { cx.read_from_clipboard().and_then(|c| c.text()) } else { None };
-        let ch = k.key_char.as_deref();
         let focus = self.find.focus;
-        let inp = if folder { match focus { FF::Inc if self.find.show_filters => &mut self.find.inc, FF::Exc if self.find.show_filters => &mut self.find.exc, _ => &mut self.find.q } }
+        let inp = if folder { match focus { FF::Inc if self.find.show_filters => &mut self.find.inc, FF::Exc if self.find.show_filters => &mut self.find.exc, FF::R if self.find.replace => &mut self.find.r, _ => &mut self.find.q } }
             else if focus == FF::R { &mut self.find.r } else { &mut self.find.q };
-        if let Some(changed) = inp.key(key, ch, ctrl, clip) {
+        if let Some(changed) = inp.handle(k, cx) {
             if changed && !folder && focus != FF::R { self.research(true, cx); }
             if changed && folder && matches!(focus, FF::Inc | FF::Exc) { self.save_settings(); }
+            if changed && folder && !(focus == FF::R && self.find.replace) { self.folder_live_changed(cx); }
             cx.notify();
         }
     }
 
     fn opts_changed(&mut self, cx: &mut Context<Self>) {
         if self.find_open { self.research(true, cx); }
+        else if self.side_search { self.folder_live_changed(cx); }
         cx.notify();
     }
 
@@ -1052,6 +1313,7 @@ impl Nib {
         if self.tmenu.is_some() { if key == "escape" { self.tmenu = None; cx.notify(); } return; }
         if self.lang_menu.is_some() { self.lang_key(ev, cx); return; }
         if self.qs.is_some() { self.qs_key(ev, cx); return; }
+        if self.gv.picker && self.gv.pick_focus && self.side_changes { self.gv_pick_key(ev, cx); return; }
         if self.tedit.is_some() { self.tedit_key(ev, cx); return; }
         if key == "`" && ctrl { self.term_toggle(cx); return; }
         if self.term_open && self.term_focus && self.term.is_some() { self.term_key(ev, cx); return; }
@@ -1148,17 +1410,36 @@ impl Nib {
             "paste" => self.paste(cx),
             "all" => self.select_all(cx),
             "move" => { let mut it = arg.split(','); let k = it.next().unwrap_or(""); let sh = it.next() == Some("shift"); self.move_key(k, false, sh, cx); }
-            "find" => { self.find.q.set(&arg); self.find.q.all = false; self.find_open = true; self.find_active = true; self.find.focus = FF::Q; self.research(true, cx); return Some(600); }
-            "replace" => { self.find.r.set(&arg); self.find.r.all = false; self.find.replace = true; cx.notify(); }
+            "find" => { self.find.q.set(&arg); self.find.q.deselect(); self.find_open = true; self.find_active = true; self.find.focus = FF::Q; self.research(true, cx); return Some(600); }
+            "replace" => { self.find.r.set(&arg); self.find.r.deselect(); self.find.replace = true; cx.notify(); }
             "flag" => { match arg.as_str() { "case" => self.find.opts.case ^= true, "word" => self.find.opts.word ^= true, "regex" => self.find.opts.regex ^= true, "preserve" => self.find.opts.preserve ^= true, _ => {} } self.opts_changed(cx); return Some(600); }
             "next" => self.find_step(true, cx),
             "prev" => self.find_step(false, cx),
             "repl" => { self.replace_current(cx); return Some(700); }
             "replall" => { self.replace_all(cx); return Some(700); }
-            "folder" => { self.find.q.set(&arg); self.find.q.all = false; self.side_search = true; self.find_active = true; self.folder_search(cx); return Some(800); }
+            "folder" => { self.find.q.set(&arg); self.find.q.deselect(); self.side_search = true; self.find_active = true; self.folder_search(cx); return Some(800); }
             // filters:<include>|<exclude> opens the "..." filter inputs with these values
-            "filters" => { let (i, e) = arg.split_once('|').unwrap_or((&arg, "")); self.find.inc.set(i); self.find.inc.all = false; if !e.is_empty() { self.find.exc.set(e); self.find.exc.all = false; } self.find.show_filters = true; self.side_search = true; cx.notify(); }
+            "filters" => { let (i, e) = arg.split_once('|').unwrap_or((&arg, "")); self.find.inc.set(i); self.find.inc.deselect(); if !e.is_empty() { self.find.exc.set(e); self.find.exc.deselect(); } self.find.show_filters = true; self.side_search = true; cx.notify(); }
             "hit" => self.open_hit(arg.parse().unwrap_or(0), cx),
+            // flive:on|off|toggle (live search setting) | ftype:<text> (set the folder query as if typed: debounced when live) |
+            // fgroup:<n> (fold/unfold file group n) | fgroup:all|none (fold or unfold every file) | fenter (Enter in the query box)
+            "flive" => { let on = match arg.as_str() { "on" => true, "off" => false, _ => !self.find.live }; self.set_live(on, cx); }
+            "ftype" => { self.find.q.set(&arg); self.find.q.deselect(); self.side_search = true; self.find_active = true; self.find.focus = FF::Q; self.folder_live_changed(cx); cx.notify(); return Some(900); }
+            "fgroup" => match arg.as_str() {
+                "all" => { self.find.collapsed = self.find.groups.iter().map(|g| g.rel.clone()).collect(); self.rebuild_frows(); cx.notify(); }
+                "none" => { self.find.collapsed.clear(); self.rebuild_frows(); cx.notify(); }
+                n => self.toggle_group(n.parse().unwrap_or(usize::MAX), cx),
+            },
+            "fenter" => { self.folder_search(cx); return Some(800); }
+            // frep:<text> (open the folder Replace box with this text) | frepone:<hit> | frepfile:<n> (replace all in file group n) |
+            // frepall (opens the confirm dialog) | fdialogok (OK in that dialog) | fdismiss:<hit> | fdismissfile:<n>; indices are 0-based like `hit`/`fgroup`
+            "frep" => { self.find.r.set(&arg); self.find.r.deselect(); self.find.replace = true; self.side_search = true; cx.notify(); }
+            "frepone" => { self.replace_hits(RScope::One(arg.parse().unwrap_or(usize::MAX)), cx); return Some(900); }
+            "frepfile" => { self.replace_hits(RScope::File(arg.parse().unwrap_or(usize::MAX)), cx); return Some(900); }
+            "frepall" => self.ask_replace_all(cx),
+            "fdialogok" => { if matches!(self.dialog, Some(Dialog::ReplaceAll(..))) { self.dialog = None; self.confirm_replace_all(cx); return Some(900); } }
+            "fdismiss" => self.dismiss_hits(RScope::One(arg.parse().unwrap_or(usize::MAX)), cx),
+            "fdismissfile" => self.dismiss_hits(RScope::File(arg.parse().unwrap_or(usize::MAX)), cx),
             "hs" => { self.hscroll_by(arg.parse().unwrap_or(0.0)); cx.notify(); }
             "sidebar" => { self.sidebar_w = arg.parse().unwrap_or(SIDEBAR_DEFAULT); cx.notify(); }
             "open" => { let p = PathBuf::from(&arg); let p = if p.is_absolute() { p } else { self.root.clone().unwrap_or_default().join(p) }; self.open_file(p, cx); }
@@ -1173,7 +1454,8 @@ impl Nib {
             "panes" => { self.dialog = Some(Dialog::Msg("panes".into(), format!("focus={} active={} groups={:?}", self.panes.focus, self.active, self.panes.groups.iter().map(|g| (g.ids.clone(), g.active)).collect::<Vec<_>>()))); cx.notify(); }
             // closeat:N closes tab N (1-based) the way a title-bar click would, whatever modal is open (test of modal-by-id)
             "closeat" => { let i = num(&arg); self.request_close(i, cx); }
-            "changes" => { self.side_changes = true; self.refresh_git(cx); return Some(900); }
+            "changes" | "git" => { self.side_changes = true; self.refresh_git(cx); return Some(900); }
+            "gpick" | "gpickf" | "gbranch" | "ghist" | "gmore" | "gcommit" | "gfile" | "gcompare" | "gcmpcoll" | "gcmp" | "gcmpgrp" | "gcmpclose" | "gcmenu" => return self.gv_hook(name, &arg, cx),
             "diff" => { let n: usize = arg.parse().unwrap_or(0); self.open_diff(n, cx); return Some(500); }
             "dmode" => { let i = self.active; self.set_diff_mode(i, arg != "unified", cx); }
             "refresh" => self.refresh_git(cx),
@@ -1216,7 +1498,7 @@ impl Nib {
                 return Some(600);
             }
             "dfull" => { self.set_diff_full(arg == "1", cx); return Some(400); }
-            "tin" => { if let Some(e) = self.tedit.as_mut() { e.inp.set(&arg); e.inp.all = false; e.err = if arg.is_empty() { None } else { fsys::name_error(&arg) }; } cx.notify(); }
+            "tin" => { if let Some(e) = self.tedit.as_mut() { e.inp.set(&arg); e.inp.deselect(); e.err = if arg.is_empty() { None } else { fsys::name_error(&arg) }; } cx.notify(); }
             "tcommit" => { self.tedit_commit(cx); return Some(500); }
             "tcancel" => { self.tedit_cancel(); cx.notify(); }
             "tkey" => { self.tree_focus = true; self.find_active = false; self.tree_key(&arg, cx); }
@@ -1225,23 +1507,29 @@ impl Nib {
             "langmenu" => self.lang_toggle(cx),
             // quick switcher: qs (toggle), qsf:<filter>, qsdown, qsenter
             "qs" => self.qs_toggle(cx),
-            "qsf" => { if let Some(q) = self.qs.as_mut() { q.inp.set(&arg); q.inp.all = false; q.sel = 0; } cx.notify(); return Some(1200); }
+            "qsf" => { if let Some(q) = self.qs.as_mut() { q.inp.set(&arg); q.inp.deselect(); q.sel = 0; } cx.notify(); return Some(1200); }
             "qsdown" => { if let Some(q) = self.qs.as_mut() { q.sel += 1; } cx.notify(); }
             "qsenter" => { let it = self.qs.as_ref().and_then(|q| self.qs_items().get(q.sel).cloned()); if let Some(quick::QItem::Tab(i)) = it { self.qs = None; self.activate(i, cx); } else if let Some(quick::QItem::File(p)) = it { self.qs = None; self.open_file(p, cx); } cx.notify(); }
-            "langfilter" => { if let Some(i) = self.lang_menu.as_mut() { i.set(&arg); i.all = false; } cx.notify(); }
+            "langfilter" => { if let Some(i) = self.lang_menu.as_mut() { i.set(&arg); i.deselect(); } cx.notify(); }
             "lang" => { let l = hl::languages().into_iter().find(|(n, _)| *n == arg).map(|x| x.1); self.set_lang(l, cx); }
             "clip" => { let t = cx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default(); let _ = std::fs::write(&arg, t); }
+            "fkey" => { let mut it = arg.split(','); let k = it.next().unwrap_or("").to_string(); let (c, sh) = (it.clone().any(|m| m == "ctrl"), it.any(|m| m == "shift")); let ch = if k.chars().count() == 1 { Some(k.clone()) } else { None }; let inp = if self.find.focus == FF::R { &mut self.find.r } else { &mut self.find.q }; inp.key(&k, ch.as_deref(), c, sh, None); cx.notify(); }
+            "fclick" => { let v: Vec<&str> = arg.split(',').collect(); let x: f32 = v.first().and_then(|s| s.parse().ok()).unwrap_or(0.); self.find.q.click_at(x, v.contains(&"shift"), v.get(1).and_then(|s| s.parse().ok()).unwrap_or(1)); cx.notify(); }
             "dump" => {
                 let mut o = String::new();
-                for t in &self.tabs { o += &format!("tab {} | {} | {} | {:?}
-", t.path.display(), t.name, t.hl.borrow().label(), t.x.pmode); }
+                { let q = &self.find.q; let (l, xs) = q.measured(); o += &format!("findq {:?} anchor {} cur {} sel {:?} left {l:.1} xs {:?}
+", q.text, q.anchor(), q.cur(), q.selected(), xs.iter().map(|x| (x * 10.).round() / 10.).collect::<Vec<_>>()); }
+                o += &self.gv_dump();
+                o += &format!("fsearch live {} busy {} done {} hits {} groups {} rows {} collapsed {} replace {} rbusy {} rnotice {:?}\n", self.find.live, self.find.folder_busy, self.find.folder_done, self.find.hits.len(), self.find.groups.len(), self.find.frows.len(), self.find.collapsed.len(), self.find.replace, self.find.rep_busy, self.find.rep_notice);
+                for t in &self.tabs { o += &format!("tab {} | {} | {} | {:?} | dirty {}
+", t.path.display(), t.name, t.hl.borrow().label(), t.x.pmode, matches!(&t.buf, Buf::Edit(e) if e.dirty())); }
                 o += &format!("qs {:?}
 ", self.qs.as_ref().map(|q| (q.inp.text.clone(), q.sel, q.files.as_ref().map(|f| f.len()), self.qs_items().len())));
                 o += &format!("selected {:?}
 compare {:?}
 ", self.selected, self.compare_sel);
                 o += &format!("dialog {}
-", match &self.dialog { Some(Dialog::Msg(t, b)) => format!("msg {t}: {b}"), Some(Dialog::Trash(p, d, n)) => format!("trash {} {d} {n}", p.display()), Some(Dialog::Busy(..)) => "busy".into(), Some(Dialog::Link(u)) => format!("link {u}"), Some(Dialog::GetGit) => "getgit".into(), Some(Dialog::Assoc(b, r, k)) => format!("assoc {r} {k}: {b}"), Some(_) => "other".into(), None => "none".into() });
+", match &self.dialog { Some(Dialog::Msg(t, b)) => format!("msg {t}: {b}"), Some(Dialog::Trash(p, d, n)) => format!("trash {} {d} {n}", p.display()), Some(Dialog::Busy(..)) => "busy".into(), Some(Dialog::Link(u)) => format!("link {u}"), Some(Dialog::GetGit) => "getgit".into(), Some(Dialog::Assoc(b, r, k)) => format!("assoc {r} {k}: {b}"), Some(Dialog::ReplaceAll(n, f, t)) => format!("replaceall {n} {f} {t}"), Some(_) => "other".into(), None => "none".into() });
                 o += &format!("tedit {:?}
 find_inc {}
 term {}
@@ -1302,6 +1590,7 @@ unavailable {:?}
             search_include: self.find.inc.text.clone(),
             search_exclude: self.find.exc.text.clone(),
             search_use_ignore: self.find.use_ignore,
+            search_live: self.find.live,
             diff_full: self.diff_full,
         };
         let old = sys::Settings { w: r(self.saved.w), h: r(self.saved.h), sidebar: r(self.saved.sidebar), ..self.saved.clone() };
@@ -1639,7 +1928,7 @@ This can take a few seconds.")));
             }))
     }
 
-    /// Files | Search | Changes segmented control at the top of the sidebar (Win11 pill, merged with the sidebar).
+    /// Files | Search | Git segmented control at the top of the sidebar (Win11 pill, merged with the sidebar).
     fn side_switch(&self, p: Palette, search_mode: bool, changes_mode: bool, cx: &mut Context<Self>) -> Div {
         let dark = self.mode.is_dark();
         let hover = if dark { hsla(0., 0., 1., 0.09) } else { hsla(0., 0., 0., 0.07) };
@@ -1647,12 +1936,12 @@ This can take a few seconds.")));
         let sel = if dark { hsla(0., 0., 1., 0.10) } else { hsla(0., 0., 1., 0.95) };
         let n = self.changes.len();
         let mut tabs: Vec<(&'static str, String, bool)> = vec![("st-files", "Files".into(), !search_mode && !changes_mode), ("st-search", "Search".into(), search_mode && !changes_mode)];
-        if self.git_root.is_some() { tabs.push(("st-changes", if n > 0 { format!("Changes ({n})") } else { "Changes".into() }, changes_mode)); }
+        if self.git_root.is_some() { tabs.push(("st-changes", if n > 0 { format!("Git ({n})") } else { "Git".into() }, changes_mode)); }
         let seg = h_flex().w_full().h(px(30.)).bg(seg_bg).border_b_1().border_color(p.border).children(tabs.into_iter().enumerate().map(|(i, (id, label, on))| {
             div().id(id).flex_1().h_full().flex().items_center().justify_center().text_sm().text_color(if on { p.fg } else { p.fg_dim })
                 .border_b_2().border_color(if on { p.accent } else { gpui_kit::transparent_black() })
                 .when(on, |d| d.bg(sel)).when(!on, |d| d.hover(move |d| d.bg(hover))).cursor_pointer()
-                .tooltip(crate::tip(match i { 0 => "Files: browse the open folder as a tree", 1 => "Search: find text in every file of the open folder (Ctrl+Shift+F)", _ => "Changes: files modified, staged or untracked in this git repository" }))
+                .tooltip(crate::tip(match i { 0 => "Files: browse the open folder as a tree", 1 => "Search: find text in every file of the open folder (Ctrl+Shift+F)", _ => "Git: working changes, branches and commit history of this repository (viewing only; nothing is checked out)" }))
                 .child(label)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.menu = None;
@@ -1770,6 +2059,11 @@ This can take a few seconds.")));
             Dialog::Trash(path, is_dir, dirty) => (format!("Move '{}' to the Recycle Bin?", name_of(path)),
                 format!("{}\nYou can restore it from the Recycle Bin.{}", if *is_dir { "The folder and everything in it will be moved." } else { "The file will be moved." },
                     if *dirty > 0 { format!("\n{dirty} open tab{} with unsaved changes will be closed and those changes lost.", if *dirty == 1 { "" } else { "s" }) } else { String::new() }), 4),
+            Dialog::ReplaceAll(n, f, t) => (format!("Replace {n} match{} in {f} file{}?", if *n == 1 { "" } else { "es" }, if *f == 1 { "" } else { "s" }),
+                format!("Every match listed will be replaced with '{}'.
+{}Matches that changed since the search are skipped and reported. Files on disk are rewritten at once and cannot be undone from Nib.", self.find.r.text,
+                    if *t > 0 { format!("{t} file{} open in a tab will be edited in the tab (undoable with Ctrl+Z, not saved yet).
+", if *t == 1 { " is" } else { "s are" }) } else { String::new() }), 9),
             Dialog::Link(u) => ("Open this link in your browser?".to_string(), u.clone(), 5),
             Dialog::Scripts(_) => ("Run this page's scripts?".to_string(), "Runs this page's JavaScript in an isolated sandbox with no access to your files, but outbound network traffic cannot be fully ruled out.".to_string(), 6),
             Dialog::Discard(path, k) => (format!("Discard changes in {path}?"), if *k == git::Kind::Untracked { "The untracked file will be deleted. This cannot be undone.".to_string() } else { "Unstaged changes in this file are lost. This cannot be undone.".to_string() }, 2),
@@ -1787,8 +2081,8 @@ This can take a few seconds.")));
                 .child(small_btn("dl-ok", "Download portable Git", true, p).tooltip(crate::tip("Download MinGit from github.com (SHA-256 checked) next to Nib; nothing is installed system-wide")).px_3().on_click(cx.listener(|t, _, _, cx| { t.get_git(false, cx); cx.notify(); })));
         } else if mode != 0 {
             row = row.child(small_btn("dl-cancel", "Cancel", false, p).tooltip(crate::tip("Close this dialog and do nothing")).px_3().on_click(cx.listener(|t, _, _, cx| { t.dialog = None; cx.notify(); })))
-                .child(small_btn("dl-ok", match mode { 1 => "Delete all data", 4 => "Move to Recycle Bin", 5 => "Open", 6 => "Run scripts", _ => "Discard" }, true, p).tooltip(crate::tip(match mode { 1 => "Remove every Nib setting, log, menu entry and PATH entry; cannot be undone", 4 => "Move it to the Recycle Bin; you can restore it from there", 5 => "Open the link in your default browser", 6 => "Run this page's JavaScript in an isolated sandbox", _ => "Discard the changes to this file; cannot be undone" })).px_3().on_click(cx.listener(|t, _, _, cx| {
-                    match t.dialog.clone() { Some(Dialog::Scripts(id)) => { t.dialog = None; t.wv_set_scripts(id, true, cx); } Some(Dialog::Link(u)) => { t.dialog = None; if !preview::open_url(&u) { t.dialog = Some(Dialog::Msg("Open link".into(), "Could not open the link.".into())); } } Some(Dialog::Discard(p, k)) => { t.dialog = None; t.discard_file(&p, k, cx); } Some(Dialog::Trash(p, ..)) => { t.dialog = None; t.trash_run(p, cx); } _ => t.do_purge() }
+                .child(small_btn("dl-ok", match mode { 1 => "Delete all data", 4 => "Move to Recycle Bin", 5 => "Open", 6 => "Run scripts", 9 => "Replace all", _ => "Discard" }, true, p).tooltip(crate::tip(match mode { 1 => "Remove every Nib setting, log, menu entry and PATH entry; cannot be undone", 4 => "Move it to the Recycle Bin; you can restore it from there", 5 => "Open the link in your default browser", 6 => "Run this page's JavaScript in an isolated sandbox", 9 => "Replace every listed match now; open tabs are edited undoably, other files are rewritten on disk", _ => "Discard the changes to this file; cannot be undone" })).px_3().on_click(cx.listener(|t, _, _, cx| {
+                    match t.dialog.clone() { Some(Dialog::ReplaceAll(..)) => { t.dialog = None; t.confirm_replace_all(cx); } Some(Dialog::Scripts(id)) => { t.dialog = None; t.wv_set_scripts(id, true, cx); } Some(Dialog::Link(u)) => { t.dialog = None; if !preview::open_url(&u) { t.dialog = Some(Dialog::Msg("Open link".into(), "Could not open the link.".into())); } } Some(Dialog::Discard(p, k)) => { t.dialog = None; t.discard_file(&p, k, cx); } Some(Dialog::Trash(p, ..)) => { t.dialog = None; t.trash_run(p, cx); } _ => t.do_purge() }
                     cx.notify();
                 })));
         } else {
@@ -1815,17 +2109,10 @@ pub(crate) fn modal(id: &'static str, width: f32, p: Palette, f: impl FnOnce(Div
             .child(f(v_flex().w(px(width)).p_4().gap_3().rounded(px(theme::RADIUS + 4.0)).bg(p.panel).border_1().border_color(p.border).shadow_lg())))
 }
 
-fn input_box(inp: &LineInput, active: bool, p: Palette, placeholder: &str) -> Div {
-    let base = div().h(px(28.)).px_2().flex().flex_1().min_w_0().items_center().rounded(px(theme::CTRL)).bg(p.editor)
-        .border_1().border_color(if active { p.accent } else { p.border }).text_sm().overflow_hidden().whitespace_nowrap();
-    let bar = || div().w(px(1.)).h(px(15.)).flex_none().bg(p.fg);
-    if inp.text.is_empty() {
-        return base.child(if active { bar().into_any_element() } else { div().into_any_element() }).child(div().text_color(p.fg_dim).child(placeholder.to_string()));
-    }
-    if inp.all { return base.child(div().bg(p.selection).child(inp.text.clone())); }
-    let b = inp.text.char_indices().nth(inp.cur).map(|x| x.0).unwrap_or(inp.text.len());
-    let (l, r) = inp.text.split_at(b);
-    base.child(l.to_string()).child(if active { bar().into_any_element() } else { div().into_any_element() }).child(r.to_string())
+pub(crate) fn input_box(inp: &LineInput, active: bool, p: Palette, placeholder: &str) -> Div {
+    div().h(px(28.)).px_2().flex().flex_1().min_w_0().items_center().rounded(px(theme::CTRL)).bg(p.editor)
+        .border_1().border_color(if active { p.accent } else { p.border }).text_sm().overflow_hidden().whitespace_nowrap().cursor_text()
+        .child(input::text_row(inp, active, p, 15., Some(placeholder)))
 }
 
 /// Icon `Image` for an icon id (decoded once per id, see fileicons.rs), 16 px.
@@ -1840,12 +2127,15 @@ const COLLAPSE_ALL_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" view
 
 const THEME_AUTO_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 18a6 6 0 0 0 0-12v12z"/></svg>"#;
 
-/// gpui-kit's embedded Lucide set plus the one glyph it lacks (collapse all, Lucide "fold-vertical", ISC).
+const GIT_BRANCH_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>"#;
+
+/// gpui-kit's embedded Lucide set plus the glyphs it lacks (collapse all = Lucide "fold-vertical", git-branch; ISC).
 struct NibAssets;
 impl AssetSource for NibAssets {
     fn load(&self, path: &str) -> Result<Option<std::borrow::Cow<'static, [u8]>>> {
         if path == "nib/theme-auto.svg" { return Ok(Some(std::borrow::Cow::Borrowed(THEME_AUTO_SVG))); }
         if path == "nib/collapse-all.svg" { return Ok(Some(std::borrow::Cow::Borrowed(COLLAPSE_ALL_SVG))); }
+        if path == "nib/git-branch.svg" { return Ok(Some(std::borrow::Cow::Borrowed(GIT_BRANCH_SVG))); }
         gpui_kit::assets::Assets.load(path)
     }
     fn list(&self, path: &str) -> Result<Vec<SharedString>> { gpui_kit::assets::Assets.list(path) }
@@ -1923,6 +2213,12 @@ impl Render for Tip {
         let p = palette(if gpui_kit::component::Theme::global(cx).mode.is_dark() { ThemeMode::Dark } else { ThemeMode::Light });
         div().m_2().px_2().py_1().rounded(px(theme::CTRL)).bg(p.panel).border_1().border_color(p.border).text_xs().text_color(p.fg).child(self.0.clone())
     }
+}
+
+/// 20 px icon button used in the hover actions of folder-search rows.
+fn row_action(id: impl Into<ElementId>, icon: &'static str, p: Palette) -> Stateful<Div> {
+    div().id(id).w(px(20.)).h(px(20.)).flex().flex_none().items_center().justify_center().rounded(px(4.)).cursor_pointer()
+        .hover(|d| d.bg(p.border)).child(svg().path(icon).size(px(14.)).text_color(p.fg))
 }
 
 fn small_btn(id: impl Into<ElementId>, label: &str, on: bool, p: Palette) -> Stateful<Div> {
@@ -2056,7 +2352,7 @@ impl Render for Nib {
                 .into_any_element()
         };
         let changes_mode = self.side_changes && self.git_root.is_some();
-        let body = if changes_mode { self.changes_view(p, cx).into_any_element() } else { body };
+        let body = if changes_mode { self.git_tab_view(p, cx).into_any_element() } else { body };
         let sidebar = panel(p.side).w(px(self.sidebar_w)).flex_none().h_full().flex().flex_col().border_r_1().border_color(p.border)
             .child(self.side_switch(p, search_mode, changes_mode, cx)).child(div().flex_1().min_h_0().pt_1().child(body));
         let bar = self.title_bar(p, cx);
@@ -2186,6 +2482,7 @@ impl Render for Nib {
                 this.tedit_cancel();
                 if this.menu.take().is_some() | this.col_menu.take().is_some() | this.tmenu.take().is_some() | this.lang_menu.take().is_some() | this.qs.take().is_some() | this.pui.menu.take().is_some() | had_edit { cx.notify(); }
                 this.tree_focus = false;
+                if this.gv.pick_focus { this.gv.pick_focus = false; cx.notify(); }
                 if this.term_focus { this.term_focus = false; cx.notify(); }
                 this.wv.focus_parent();
                 w.focus(&this.focus, cx)
@@ -2270,18 +2567,58 @@ impl Nib {
         let o = f.opts;
         let summary = if let Some(e) = &f.err { e.clone() }
             else if f.folder_busy { "Searching…".into() }
-            else if f.folder_done { format!("{} results in {} file{}{}", f.hits.len(), f.hit_files, if f.hit_files == 1 { "" } else { "s" }, if f.hit_capped { " (limited)" } else { "" }) }
+            else if f.folder_done { format!("{} results in {} file{}{}", f.hits.len(), f.hit_files, if f.hit_files == 1 { "" } else { "s" }, if f.hit_capped { " (limited)" } else { "" }) + &if f.skipped_files > 0 { format!("; {} non-UTF-8 file{} skipped", f.skipped_files, if f.skipped_files == 1 { "" } else { "s" }) } else { String::new() } }
+            else if f.live { "Type to search. Binary files are skipped.".into() }
             else { "Type a query and press Enter. Binary files are skipped.".into() };
-        let list = uniform_list("hits", f.hits.len(), cx.processor(move |this: &mut Nib, range: std::ops::Range<usize>, _w, cx| {
+        // One virtualised list over the flattened rows (file headers + hits); every row is 24 px high.
+        let list = uniform_list("hits", f.frows.len(), cx.processor(move |this: &mut Nib, range: std::ops::Range<usize>, _w, cx| {
             range.filter_map(|ix| {
-                let h = this.find.hits.get(ix)?;
-                let fname = h.rel.rsplit(['/', '\\']).next().unwrap_or(&h.rel).to_string();
-                Some(h_flex().id(("hit", ix)).w_full().h(px(42.)).mx_1().px_2().gap_2().items_center().rounded(px(theme::CTRL)).cursor_pointer().hover(|d| d.bg(p.hover)).tooltip(crate::tip(format!("{}:{} - click to open the match", h.rel, h.line + 1)))
-                    .on_click(cx.listener(move |this, _, _, cx| this.open_hit(ix, cx)))
-                    .child(icon_img(fileicons::file_id(&fname)))
-                    .child(v_flex().flex_1().min_w_0().justify_center()
-                        .child(div().text_xs().text_color(p.accent).truncate().child(format!("{}:{}", h.rel, h.line + 1)))
-                        .child(div().text_xs().font_family(theme::mono_font()).text_color(p.fg).truncate().child(h.text.clone()))))
+                match *this.find.frows.get(ix)? {
+                    search::FRow::File(gi) => {
+                        let g = this.find.groups.get(gi)?;
+                        let open = !this.find.collapsed.contains(&g.rel);
+                        let (dir, fname) = match g.rel.rsplit_once(['/', '\\']) { Some((d, n)) => (d.to_string(), n.to_string()), None => (String::new(), g.rel.clone()) };
+                        let tip = format!("{} - {} match{}; click to {} the matches of this file", g.rel, g.len, if g.len == 1 { "" } else { "es" }, if open { "fold" } else { "unfold" });
+                        let gname = SharedString::from(format!("fgrp{gi}"));
+                        let replacing = this.find.replace && this.find.hit_re.is_some() && this.hits_current();
+                        Some(h_flex().id(("fhead", gi)).group(gname.clone()).w_full().h(px(24.)).px_1().gap_1().items_center().cursor_pointer().hover(|d| d.bg(p.hover)).tooltip(crate::tip(tip))
+                            .on_click(cx.listener(move |this, _, _, cx| this.toggle_group(gi, cx)))
+                            .child(chev(open, p.fg_dim))
+                            .child(icon_img(fileicons::file_id(&fname)))
+                            .child(div().flex_none().max_w(px(160.)).text_xs().text_color(p.fg).truncate().child(fname))
+                            .child(div().flex_1().min_w_0().text_xs().text_color(p.fg_dim).truncate().child(dir))
+                            .when(replacing, |d| d.child(h_flex().gap(px(2.)).flex_none().invisible().group_hover(gname, |d| d.visible())
+                                .child(row_action(("fh-rep", gi), "icons/replace.svg", p).tooltip(crate::tip("Replace all matches in this file with the replacement text")).on_click(cx.listener(move |this, _, _, cx| { this.replace_hits(RScope::File(gi), cx); cx.stop_propagation(); })))
+                                .child(row_action(("fh-dis", gi), "icons/close.svg", p).tooltip(crate::tip("Dismiss this file: hide its matches from the list without changing anything; the next search brings them back")).on_click(cx.listener(move |this, _, _, cx| { this.dismiss_hits(RScope::File(gi), cx); cx.stop_propagation(); })))))
+                            .child(div().flex_none().px_1().rounded(px(8.)).bg(p.hover).text_xs().text_color(p.fg_dim).child(g.len.to_string())))
+                    }
+                    search::FRow::Hit(hi) => {
+                        let h = this.find.hits.get(hi)?;
+                        let range = search::hit_range(&h.text, h.tcol, h.mlen);
+                        let preview = this.find.replace && this.find.hit_re.is_some();
+                        let replacing = preview && this.hits_current();
+                        let text = match (range, &this.find.hit_re) {
+                            // Replacement preview: the match struck through in the error colour, the new text after it on the added colour.
+                            (Some(r), Some(re)) if preview => {
+                                let new = search::replacement(re, h.text[r.clone()].as_bytes(), &this.find.r.text, &this.find.hit_opts);
+                                let shown = format!("{}{}{}{}", &h.text[..r.start], &h.text[r.clone()], new, &h.text[r.end..]);
+                                let mut hs = vec![(r.clone(), HighlightStyle { color: Some(p.fg_dim), background_color: Some(p.error.opacity(0.18)), strikethrough: Some(StrikethroughStyle { thickness: px(1.), color: Some(p.error) }), ..Default::default() })];
+                                if !new.is_empty() { hs.push((r.end..r.end + new.len(), HighlightStyle { color: Some(p.fg), background_color: Some(p.number.opacity(0.28)), ..Default::default() })); }
+                                StyledText::new(shown).with_highlights(hs).into_any_element()
+                            }
+                            (Some(r), _) => StyledText::new(h.text.clone()).with_highlights(vec![(r, HighlightStyle { background_color: Some(p.accent.opacity(0.4)), color: Some(p.fg), ..Default::default() })]).into_any_element(),
+                            _ => h.text.clone().into_any_element(),
+                        };
+                        let hname = SharedString::from(format!("fhit{hi}"));
+                        Some(h_flex().id(("hit", hi)).group(hname.clone()).w_full().h(px(24.)).pl(px(26.)).pr_2().gap_2().items_center().cursor_pointer().hover(|d| d.bg(p.hover)).tooltip(crate::tip(format!("{}:{} - click to open the match", h.rel, h.line + 1)))
+                            .on_click(cx.listener(move |this, _, _, cx| this.open_hit(hi, cx)))
+                            .child(div().flex_none().min_w(px(28.)).text_xs().font_family(theme::mono_font()).text_color(p.fg_dim).child(format!("{}", h.line + 1)))
+                            .child(div().flex_1().min_w_0().text_xs().font_family(theme::mono_font()).text_color(p.fg).truncate().child(text))
+                            .when(replacing, |d| d.child(h_flex().gap(px(2.)).flex_none().invisible().group_hover(hname, |d| d.visible())
+                                .child(row_action(("hit-rep", hi), "icons/replace.svg", p).tooltip(crate::tip("Replace this match with the replacement text")).on_click(cx.listener(move |this, _, _, cx| { this.replace_hits(RScope::One(hi), cx); cx.stop_propagation(); })))
+                                .child(row_action(("hit-dis", hi), "icons/close.svg", p).tooltip(crate::tip("Dismiss this match: hide it from the list without changing anything; the next search brings it back")).on_click(cx.listener(move |this, _, _, cx| { this.dismiss_hits(RScope::One(hi), cx); cx.stop_propagation(); }))))))
+                    }
+                }
             }).collect::<Vec<_>>()
         })).size_full().track_scroll(&self.hits_scroll);
         let verr = f.show_filters.then(|| self.filters().validate()).flatten();
@@ -2293,7 +2630,7 @@ impl Nib {
                 .child(lbl("files to include")).child(inp("fs-inc", &f.inc, FF::Inc, "e.g. *.ts, src/**", "Only search files matching these glob patterns, comma-separated: *.ts, src/**"))
                 .child(lbl("files to exclude")).child(inp("fs-exc", &f.exc, FF::Exc, "e.g. *.log, dist", "Skip files matching these glob patterns, comma-separated: *.log, dist"))
                 .child(h_flex().id("fs-ign").gap_2().items_center().h(px(22.)).cursor_pointer().tooltip(crate::tip("When on, skip files matched by .gitignore and the exclude settings; the choice is saved"))
-                    .on_click(cx.listener(|this, _, _, cx| { this.find.use_ignore ^= true; this.save_settings(); cx.notify(); }))
+                    .on_click(cx.listener(|this, _, _, cx| { this.find.use_ignore ^= true; this.save_settings(); this.folder_live_changed(cx); cx.notify(); }))
                     .child(div().w(px(14.)).h(px(14.)).flex_none().flex().items_center().justify_center().rounded(px(3.)).border_1()
                         .border_color(if f.use_ignore { p.accent } else { p.fg_dim }).bg(if f.use_ignore { p.accent } else { gpui_kit::transparent_black() })
                         .text_color(rgb(0xffffff)).text_xs().child(if f.use_ignore { "✓" } else { "" }))
@@ -2302,19 +2639,35 @@ impl Nib {
         });
         v_flex().size_full().px_2().gap_2()
             .child(h_flex().gap_1().items_center()
-                .child(input_box(&f.q, self.find_active && f.focus == FF::Q, p, "Search in folder").id("fs-q").tooltip(crate::tip("Text to search for in every file of the open folder. Press Enter to run the search"))
+                .child(input_box(&f.q, self.find_active && f.focus == FF::Q, p, "Search in folder").id("fs-q").tooltip(crate::tip(if f.live { "Text to search for in every file of the open folder. Results appear while you type; Enter searches at once" } else { "Text to search for in every file of the open folder. Press Enter to run the search" }))
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| { this.find_active = true; this.find.focus = FF::Q; cx.stop_propagation(); cx.notify(); })))
-                .child(small_btn("fs-case", "Aa", o.case, p).tooltip(crate::tip("Match case (Alt+C)")).on_click(cx.listener(|this, _, _, cx| { this.find.opts.case ^= true; cx.notify(); })))
-                .child(small_btn("fs-word", "ab", o.word, p).tooltip(crate::tip("Match whole words only (Alt+W)")).on_click(cx.listener(|this, _, _, cx| { this.find.opts.word ^= true; cx.notify(); })))
-                .child(small_btn("fs-re", ".*", o.regex, p).tooltip(crate::tip("Use a regular expression (Alt+R)")).on_click(cx.listener(|this, _, _, cx| { this.find.opts.regex ^= true; cx.notify(); }))))
-            .child(h_flex().justify_end().h(px(18.)).flex_none()
+                .child(small_btn("fs-case", "Aa", o.case, p).tooltip(crate::tip("Match case (Alt+C)")).on_click(cx.listener(|this, _, _, cx| { this.find.opts.case ^= true; this.opts_changed(cx); })))
+                .child(small_btn("fs-word", "ab", o.word, p).tooltip(crate::tip("Match whole words only (Alt+W)")).on_click(cx.listener(|this, _, _, cx| { this.find.opts.word ^= true; this.opts_changed(cx); })))
+                .child(small_btn("fs-re", ".*", o.regex, p).tooltip(crate::tip("Use a regular expression (Alt+R)")).on_click(cx.listener(|this, _, _, cx| { this.find.opts.regex ^= true; this.opts_changed(cx); })))
+                .child(small_btn("fs-live", "Live", f.live, p).tooltip(crate::tip(if f.live { "Search as you type (runs 300 ms after the last keystroke). Click to search only when you press Enter; the choice is saved" } else { "Search only when you press Enter. Click to search as you type; the choice is saved" }))
+                    .on_click(cx.listener(|this, _, _, cx| { let on = !this.find.live; this.set_live(on, cx); }))))
+            .child(h_flex().justify_between().h(px(18.)).flex_none()
+                .child(small_btn("fs-exp", if f.replace { "▾ Replace" } else { "▸ Replace" }, f.replace, p).h(px(18.)).px_2().tooltip(crate::tip(if f.replace { "Hide the Replace box and the replacement previews" } else { "Show the Replace box: preview a replacement for every match, then replace one match, one file or all" }))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.find.replace ^= true;
+                        if !this.find.replace && this.find.focus == FF::R { this.find.focus = FF::Q; }
+                        cx.notify();
+                    })))
                 .child(small_btn("fs-more", "…", f.show_filters, p).tooltip(crate::tip(if f.show_filters { "Hide the include/exclude filters" } else { "Show filters: which files to include or exclude" })).h(px(18.)).on_click(cx.listener(|this, _, _, cx| {
                     this.find.show_filters ^= true;
                     if !this.find.show_filters && matches!(this.find.focus, FF::Inc | FF::Exc) { this.find.focus = FF::Q; }
                     cx.notify();
                 }))))
             .children(filt)
+            .children(f.replace.then(|| v_flex().gap_1()
+                .child(h_flex().gap_1().items_center()
+                    .child(input_box(&f.r, self.find_active && f.focus == FF::R, p, "Replace").id("fs-r").tooltip(crate::tip("Replacement text. Matches in the list show a preview: the old text struck through, the new text after it. $1 works with regular expressions"))
+                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| { this.find_active = true; this.find.focus = FF::R; cx.stop_propagation(); cx.notify(); })))
+                    .child(small_btn("fs-pc", "AB", o.preserve, p).tooltip(crate::tip("Preserve case: keep the capitalisation of each match when replacing (Alt+P)")).on_click(cx.listener(|this, _, _, cx| { this.find.opts.preserve ^= true; this.find.hit_opts.preserve = this.find.opts.preserve; cx.notify(); }))))
+                .child(h_flex().justify_end()
+                    .children(self.hits_current().then(|| small_btn("fs-all", "Replace all", false, p).px_2().tooltip(crate::tip("Replace every match in the list; asks to confirm first")).on_click(cx.listener(|this, _, _, cx| this.ask_replace_all(cx))))))))
             .child(div().text_xs().text_color(p.fg_dim).child(summary))
+            .children(f.rep_notice.clone().map(|n| div().text_xs().text_color(p.fg).child(n)))
             .child(div().relative().flex_1().min_h_0().child(list).child(Scrollbar::vertical(&self.hits_scroll)))
     }
 }

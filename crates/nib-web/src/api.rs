@@ -143,16 +143,124 @@ fn resolve_commit(st: &State, root: &Root, h: &str) -> Result<String, ApiErr> {
     if !gitx::valid_hash(h) {
         return Err(ApiErr::new(400, "invalid commit hash"));
     }
-    let spec = format!("{h}^{{commit}}");
+    verify_commit(st, root, h, "unknown revision (not a commit)")
+}
+
+/// Full hash of the commit `r` names (`rev-parse --verify r^{commit}`); `r` must already be validated.
+fn verify_commit(st: &State, root: &Root, r: &str, missing: &str) -> Result<String, ApiErr> {
+    let spec = format!("{r}^{{commit}}");
     let o = git_run(st, root, &["rev-parse", "--verify", "--quiet", "--end-of-options", spec.as_str()], 4096)?;
     let full = String::from_utf8_lossy(&o.stdout).trim().to_string();
     if o.code != 0 || full.len() < 40 || !gitx::valid_hash(&full) {
         if o.code != 0 && o.stderr.to_ascii_lowercase().contains("dubious ownership") {
             return Err(gitx::err_of(&o));
         }
-        return Err(ApiErr::new(404, "unknown revision (not a commit)"));
+        return Err(ApiErr::new(404, missing));
     }
     Ok(full)
+}
+
+/// Characters allowed in a branch name here (anything else, `@{`, `^`, `~`, `:` ... could name reflog entries,
+/// stashes or trees), and no `..`.
+fn name_chars_ok(n: &str) -> bool {
+    !n.is_empty() && n.len() <= 200 && !n.starts_with(['-', '/']) && !n.ends_with('/') && !n.contains("..") && n.chars().all(|c| c.is_alphanumeric() || "._-/+#=".contains(c))
+}
+
+/// A client-supplied revision that git may resolve as is: `HEAD`, a hex commit hash, or a full branch name
+/// (`refs/heads/..`, `refs/remotes/..`). Reflog (`HEAD@{1}`, `stash@{0}`), `refs/notes`, `refs/original` and every
+/// other namespace are refused, so read-only clients cannot reach unreachable commits or stashes.
+/// Short branch names (`main`, `origin/dev`) are mapped to full names by `resolve_ref`.
+pub(crate) fn ref_ok(r: &str) -> bool {
+    if r.is_empty() || r.len() > 200 {
+        return false;
+    }
+    if r == "HEAD" || gitx::valid_hash(r) {
+        return true;
+    }
+    r.strip_prefix("refs/heads/").or_else(|| r.strip_prefix("refs/remotes/")).is_some_and(name_chars_ok)
+}
+
+/// Resolve a branch / tag / revision (or a commit hash) to the full hash of a *commit*; only that hash is used after.
+fn resolve_ref(st: &State, root: &Root, r: &str) -> Result<String, ApiErr> {
+    let full_name;
+    let r = if ref_ok(r) {
+        r
+    } else {
+        if !name_chars_ok(r) {
+            return Err(ApiErr::new(400, "invalid ref"));
+        }
+        // a short branch name: only names that `for-each-ref refs/heads refs/remotes` lists
+        let o = git_run(st, root, &["for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes"], 512 * 1024)?;
+        if o.code != 0 {
+            return Err(gitx::err_of(&o));
+        }
+        let text = String::from_utf8_lossy(&o.stdout);
+        let (local, remote) = (format!("refs/heads/{r}"), format!("refs/remotes/{r}"));
+        let found = text.lines().find(|l| *l == local).or_else(|| text.lines().find(|l| *l == remote));
+        let Some(f) = found else {
+            return Err(ApiErr::new(404, "unknown ref (not a commit)"));
+        };
+        full_name = f.to_string();
+        full_name.as_str()
+    };
+    verify_commit(st, root, r, "unknown ref (not a commit)")
+}
+
+/// `-z --name-status` output -> (path, status letter); renames/copies yield the new path.
+pub(crate) fn parse_name_status(t: &str) -> Vec<(String, String)> {
+    let mut files = Vec::new();
+    let mut it = t.split('\0').filter(|s| !s.is_empty());
+    while let Some(s) = it.next() {
+        let st_ch = s.chars().next().unwrap_or('M');
+        if matches!(st_ch, 'R' | 'C') {
+            let _old = it.next();
+            if let Some(new) = it.next() {
+                files.push((new.to_string(), st_ch.to_string()));
+            }
+        } else if let Some(p) = it.next() {
+            files.push((p.to_string(), st_ch.to_string()));
+        }
+    }
+    files
+}
+
+/// `-z --numstat` output -> path -> (additions, deletions); binary files have `None`.
+pub(crate) fn parse_numstat(t: &str) -> HashMap<String, (Option<u64>, Option<u64>)> {
+    let mut stats = HashMap::new();
+    let mut it = t.split('\0').filter(|s| !s.is_empty());
+    while let Some(rec) = it.next() {
+        let mut p = rec.splitn(3, '\t');
+        let (a, d, path) = (p.next().unwrap_or(""), p.next().unwrap_or(""), p.next().unwrap_or(""));
+        let path = if path.is_empty() {
+            let _old = it.next();
+            it.next().unwrap_or("").to_string()
+        } else {
+            path.to_string()
+        };
+        stats.insert(path, (a.parse().ok(), d.parse().ok()));
+    }
+    stats
+}
+
+/// `for-each-ref --format=%(refname)%09%(objectname)` output -> (local, remote) as (short name, hash).
+/// `refs/remotes/<r>/HEAD` aliases are dropped.
+pub(crate) fn parse_branches(t: &str) -> (Vec<(String, String)>, Vec<(String, String)>) {
+    let (mut local, mut remote) = (Vec::new(), Vec::new());
+    for line in t.lines() {
+        let Some((name, hash)) = line.split_once('\t') else { continue };
+        let hash = hash.trim();
+        if !gitx::valid_hash(hash) {
+            continue;
+        }
+        if let Some(n) = name.strip_prefix("refs/heads/") {
+            local.push((n.to_string(), hash.to_string()));
+        } else if let Some(n) = name.strip_prefix("refs/remotes/") {
+            if !n.ends_with("/HEAD") && n.contains('/') {
+                remote.push((n.to_string(), hash.to_string()));
+            }
+        }
+    }
+    (local, remote)
 }
 
 // ---------------------------------------------------------------- info
@@ -964,6 +1072,26 @@ pub fn diff(st: &State, req: &Request) -> R {
         }
         return diff_response(o.stdout, o.truncated, st.allow_secrets, fell);
     }
+    if let (Some(b), Some(hd)) = (req.q("base"), req.q("head")) {
+        let spec = range_spec(st, root, b, hd, req.q("mode") == Some("fork"))?;
+        let path = match req.q("path") {
+            Some(p) if !p.is_empty() => git_path(st, p)?,
+            _ => ".",
+        };
+        let mut args = vec!["diff"];
+        args.extend(DIFF_FLAGS);
+        args.push(ctx.as_str());
+        args.extend(spec.args.iter().map(|x| x.as_str()));
+        args.extend(["--", path]);
+        let (o, fell) = diff_run(st, root, &args)?;
+        if o.code != 0 {
+            return Err(gitx::err_of(&o));
+        }
+        return diff_response(o.stdout, o.truncated, st.allow_secrets, fell);
+    }
+    if req.q("base").is_some() || req.q("head").is_some() {
+        return Err(ApiErr::new(400, "base and head go together"));
+    }
     let path = git_path(st, req.q("path").unwrap_or(""))?;
     let staged = flag(req, "staged");
     let mut args = vec!["diff"];
@@ -1008,7 +1136,15 @@ pub fn log(st: &State, req: &Request) -> R {
         Some(p) if !p.is_empty() => git_path(st, p)?,
         _ => ".",
     };
-    let args = ["log", "--no-color", "--no-show-signature", "-n", n.as_str(), "--skip", skip.as_str(), "--format=%H%x1f%an%x1f%aI%x1f%s%x1e", "--", path];
+    let at = match req.q("ref") {
+        Some(r) if !r.is_empty() => Some(resolve_ref(st, root, r)?),
+        _ => None,
+    };
+    let mut args = vec!["log", "--no-color", "--no-show-signature", "-n", n.as_str(), "--skip", skip.as_str(), "--format=%H%x1f%an%x1f%aI%x1f%s%x1e"];
+    if let Some(h) = at.as_deref() {
+        args.push(h);
+    }
+    args.extend(["--", path]);
     let o = git_run(st, root, &args, 2 * 1024 * 1024)?;
     if o.code != 0 {
         // an empty repository has no commits yet
@@ -1033,6 +1169,91 @@ pub fn log(st: &State, req: &Request) -> R {
     ok(json!({ "commits": commits }))
 }
 
+/// Local and remote branches plus the current one (read-only; never switches anything).
+pub fn branches(st: &State, req: &Request) -> R {
+    let (idx, root) = root_of(st, req)?;
+    git_top(st, idx, root)?;
+    let o = git_run(st, root, &["for-each-ref", "--sort=refname", "--format=%(refname)%09%(objectname)", "refs/heads", "refs/remotes"], 512 * 1024)?;
+    if o.code != 0 {
+        return Err(gitx::err_of(&o));
+    }
+    let (local, remote) = parse_branches(&String::from_utf8_lossy(&o.stdout));
+    let cur = git_run(st, root, &["symbolic-ref", "-q", "--short", "HEAD"], 4096)?;
+    let current = if cur.code == 0 { Some(String::from_utf8_lossy(&cur.stdout).trim().to_string()).filter(|s| !s.is_empty()) } else { None };
+    let mk = |v: Vec<(String, String)>| -> Vec<Value> { v.into_iter().take(1000).map(|(n, h)| json!({ "name": n, "hash": h, "short": &h[..h.len().min(8)] })).collect() };
+    ok(json!({ "current": current, "local": mk(local), "remote": mk(remote) }))
+}
+
+/// A compare of `base` with `head` (`head` = `worktree`: the files on disk): resolved hashes and the `git diff` revision args.
+struct RangeSpec {
+    base: String,
+    head: Option<String>,
+    /// `base...head` was used (only what head changed since the fork); false = every difference (`base head`).
+    fork: bool,
+    /// `fork` was asked but the two share no history, so every difference is shown.
+    fell: bool,
+    args: Vec<String>,
+}
+
+fn range_spec(st: &State, root: &Root, base: &str, head: &str, fork: bool) -> Result<RangeSpec, ApiErr> {
+    let bf = resolve_ref(st, root, base)?;
+    let hf = if head == "worktree" { None } else { Some(resolve_ref(st, root, head)?) };
+    let mut used = fork && hf.is_some();
+    if let (true, Some(h)) = (used, &hf) {
+        let o = git_run(st, root, &["merge-base", bf.as_str(), h.as_str()], 4096)?;
+        used = o.code == 0 && !o.stdout.is_empty();
+    }
+    let args = match &hf {
+        Some(h) if used => vec![format!("{bf}...{h}")],
+        Some(h) => vec![bf.clone(), h.clone()],
+        None => vec![bf.clone()],
+    };
+    Ok(RangeSpec { fell: fork && hf.is_some() && !used, base: bf, head: hf, fork: used, args })
+}
+
+/// Files that differ between `base` and `head` (`mode=fork`: only what head changed since it forked from base; `head=worktree`: the files on disk).
+pub fn range(st: &State, req: &Request) -> R {
+    let (idx, root) = root_of(st, req)?;
+    let (_, prefix) = git_top(st, idx, root)?;
+    let spec = range_spec(st, root, req.q("base").unwrap_or(""), req.q("head").unwrap_or(""), req.q("mode") == Some("fork"))?;
+    let run = |mode: &str| -> Result<gitx::GitOut, ApiErr> {
+        let mut args = vec!["diff", mode, "-z", "-M"];
+        args.extend(DIFF_FLAGS);
+        args.extend(spec.args.iter().map(|x| x.as_str()));
+        args.extend(["--", "."]);
+        let o = git_run(st, root, &args, 2 * 1024 * 1024)?;
+        if o.code != 0 {
+            return Err(gitx::err_of(&o));
+        }
+        Ok(o)
+    };
+    let (ns, nn) = (run("--name-status")?, run("--numstat")?);
+    let stats = parse_numstat(&String::from_utf8_lossy(&nn.stdout));
+    let all = parse_name_status(&String::from_utf8_lossy(&ns.stdout));
+    let total = all.len();
+    let files: Vec<Value> = all
+        .into_iter()
+        .filter_map(|(p, s)| {
+            let rel = strip_prefix_path(&prefix, &p)?;
+            if sec::blocked_rel(&rel, st.allow_secrets) {
+                return None;
+            }
+            let (a, d) = stats.get(&p).copied().unwrap_or((None, None));
+            Some(json!({ "path": rel, "status": s, "additions": a, "deletions": d }))
+        })
+        .take(TREE_MAX)
+        .collect();
+    // fork: how many commits head has that base lacks (the "n commits" of an "Only on head" list)
+    let commits = match (&spec.head, spec.fork) {
+        (Some(h), true) => {
+            let o = git_run(st, root, &["rev-list", "--count", &format!("{}..{h}", spec.base)], 4096)?;
+            String::from_utf8_lossy(&o.stdout).trim().parse::<u64>().ok()
+        }
+        _ => None,
+    };
+    ok(json!({ "base": spec.base, "head": spec.head.as_deref().unwrap_or("worktree"), "fork": spec.fork, "fell": spec.fell, "commits": commits, "files": files, "truncated": ns.truncated || total > TREE_MAX }))
+}
+
 pub fn commit(st: &State, req: &Request) -> R {
     let (idx, root) = root_of(st, req)?;
     let (_, prefix) = git_top(st, idx, root)?;
@@ -1047,38 +1268,8 @@ pub fn commit(st: &State, req: &Request) -> R {
     let (hash, author, date, msg) = (f.next().unwrap_or(""), f.next().unwrap_or(""), f.next().unwrap_or(""), f.next().unwrap_or("").trim_end());
     let ns = git_run(st, root, &["show", "--format=", "--name-status", "-z", "-M", "--first-parent", "-m", h, "--", "."], 2 * 1024 * 1024)?;
     let nn = git_run(st, root, &["show", "--format=", "--numstat", "-z", "-M", "--first-parent", "-m", h, "--", "."], 2 * 1024 * 1024)?;
-    let mut files: Vec<(String, String)> = Vec::new(); // (path, status)
-    {
-        let t = String::from_utf8_lossy(&ns.stdout).into_owned();
-        let mut it = t.split('\0').filter(|s| !s.is_empty());
-        while let Some(s) = it.next() {
-            let st_ch = s.chars().next().unwrap_or('M');
-            if matches!(st_ch, 'R' | 'C') {
-                let _old = it.next();
-                if let Some(new) = it.next() {
-                    files.push((new.to_string(), st_ch.to_string()));
-                }
-            } else if let Some(p) = it.next() {
-                files.push((p.to_string(), st_ch.to_string()));
-            }
-        }
-    }
-    let mut stats: HashMap<String, (Option<u64>, Option<u64>)> = HashMap::new();
-    {
-        let t = String::from_utf8_lossy(&nn.stdout).into_owned();
-        let mut it = t.split('\0').filter(|s| !s.is_empty());
-        while let Some(rec) = it.next() {
-            let mut p = rec.splitn(3, '\t');
-            let (a, d, path) = (p.next().unwrap_or(""), p.next().unwrap_or(""), p.next().unwrap_or(""));
-            let path = if path.is_empty() {
-                let _old = it.next();
-                it.next().unwrap_or("").to_string()
-            } else {
-                path.to_string()
-            };
-            stats.insert(path, (a.parse().ok(), d.parse().ok()));
-        }
-    }
+    let files = parse_name_status(&String::from_utf8_lossy(&ns.stdout));
+    let stats = parse_numstat(&String::from_utf8_lossy(&nn.stdout));
     let out: Vec<Value> = files
         .into_iter()
         .filter_map(|(p, s)| {
@@ -1173,7 +1364,27 @@ pub fn search(st: &State, req: &Request) -> R {
         .build()
         .map_err(|_| ApiErr::new(400, "invalid regular expression"))?;
     let ov = globs(&root.path, req.q("include").unwrap_or(""), req.q("exclude").unwrap_or(""))?;
-    let _slot = Slot::acquire(&st.heavy_jobs, 2).ok_or_else(busy)?;
+    // A newer search from the same client supersedes this client's older one (live search aborts its fetch, but the
+    // scan would run on): the older scan sees the changed id and stops; we wait briefly for its slot.
+    let latest = {
+        let mut m = st.search_gen.lock().unwrap_or_else(|e| e.into_inner());
+        if m.len() > 256 {
+            m.clear();
+        }
+        m.entry(req.peer.ip()).or_default().clone()
+    };
+    let my_id = latest.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
+    let begun = Instant::now();
+    let _slot = loop {
+        if let Some(s) = Slot::acquire(&st.heavy_jobs, 2) {
+            break s;
+        }
+        if begun.elapsed() > Duration::from_millis(500) || latest.load(std::sync::atomic::Ordering::Acquire) != my_id {
+            return Err(busy());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let superseded = || latest.load(std::sync::atomic::Ordering::Acquire) != my_id;
     let mut wb = ignore::WalkBuilder::new(&root.path);
     wb.hidden(false).follow_links(false).git_global(false).require_git(false).max_filesize(Some(4 * 1024 * 1024));
     if let Some(o) = ov {
@@ -1201,7 +1412,7 @@ pub fn search(st: &State, req: &Request) -> R {
     let mut files = 0usize;
     let mut truncated = false;
     'walk: for ent in wb.build().flatten() {
-        if start.elapsed() > SEARCH_TIME {
+        if start.elapsed() > SEARCH_TIME || superseded() {
             truncated = true;
             break;
         }
@@ -1223,19 +1434,24 @@ pub fn search(st: &State, req: &Request) -> R {
         };
         for (ln, line) in data.split(|&b| b == b'\n').enumerate() {
             let line = line.strip_suffix(b"\r").unwrap_or(line);
-            if let Some(m) = re.find(line) {
-                if m.is_empty() {
-                    continue;
-                }
-                let col = String::from_utf8_lossy(&line[..m.start()]).chars().count() + 1;
-                let mlen = String::from_utf8_lossy(&line[m.start()..m.end()]).chars().count();
-                hits.push(json!({ "path": rel, "line": ln + 1, "col": col, "text": cut_chars(&String::from_utf8_lossy(line), 400), "mlen": mlen.min(400) }));
+            // every non-empty match on the line, as [col, len] in characters (the first is also col/mlen)
+            let ms: Vec<[usize; 2]> = re
+                .find_iter(line)
+                .filter(|m| !m.is_empty())
+                .take(50)
+                .map(|m| {
+                    let col = String::from_utf8_lossy(&line[..m.start()]).chars().count() + 1;
+                    [col, String::from_utf8_lossy(&line[m.start()..m.end()]).chars().count().min(400)]
+                })
+                .collect();
+            if let Some(&[col, mlen]) = ms.first() {
+                hits.push(json!({ "path": rel, "line": ln + 1, "col": col, "text": cut_chars(&String::from_utf8_lossy(line), 400), "mlen": mlen, "ms": ms }));
                 if hits.len() >= SEARCH_MAX_HITS {
                     truncated = true;
                     break 'walk;
                 }
             }
-            if ln % 4096 == 4095 && start.elapsed() > SEARCH_TIME {
+            if ln % 4096 == 4095 && (start.elapsed() > SEARCH_TIME || superseded()) {
                 truncated = true;
                 break 'walk;
             }
@@ -1404,6 +1620,44 @@ mod tests {
     fn cut() {
         assert_eq!(cut_chars("héllo", 2), "hé");
         assert_eq!(cut_chars("ab", 5), "ab");
+    }
+
+    #[test]
+    fn ref_validation() {
+        for good in ["HEAD", "refs/heads/main", "refs/heads/feature/x-1", "refs/remotes/origin/dev", "refs/heads/x", "refs/remotes/o/x", "a1b2c3d", &"ab12".repeat(10)] {
+            assert!(ref_ok(good), "{good}");
+        }
+        for bad in ["", "-x", "--output=/tmp/x", "-", "a b", "a\tb", "HEAD:.env", ":/msg", "a\\b", "a\nb", "HEAD@{1}", "stash@{0}", "refs/stash", "refs/notes/x", "refs/original/refs/heads/x", "refs/heads/", "refs/heads/a..b", "refs/heads/x@{1}", "refs/heads/x^{tree}", "refs/heads/x~2", "HEAD~2", "main", "origin/dev"] {
+            assert!(!ref_ok(bad), "{bad:?}");
+        }
+        assert!(!ref_ok(&format!("refs/heads/{}", "a".repeat(201))));
+        // short names pass the character check only (resolve_ref then maps them through for-each-ref)
+        assert!(name_chars_ok("feature/x-1") && name_chars_ok("origin/dev") && name_chars_ok("v1.0"));
+        assert!(!name_chars_ok("stash@{0}") && !name_chars_ok("HEAD@{1}") && !name_chars_ok("a^b") && !name_chars_ok("-x"));
+    }
+
+    #[test]
+    fn branches_parse() {
+        let h1 = "a".repeat(40);
+        let h2 = "b".repeat(40);
+        let t = format!("refs/heads/main\t{h1}\nrefs/heads/feat/x\t{h2}\nrefs/remotes/origin/HEAD\t{h1}\nrefs/remotes/origin/main\t{h1}\nrefs/tags/v1\t{h1}\nbroken\nrefs/heads/bad\tnothash\n");
+        let (l, r) = parse_branches(&t);
+        assert_eq!(l, vec![("main".to_string(), h1.clone()), ("feat/x".to_string(), h2)]);
+        assert_eq!(r, vec![("origin/main".to_string(), h1)]);
+    }
+
+    #[test]
+    fn name_status_and_numstat_parse() {
+        let ns = "M\0src/a.rs\0A\0new.txt\0R100\0old.txt\0renamed.txt\0D\0gone.txt\0";
+        assert_eq!(
+            parse_name_status(ns),
+            vec![("src/a.rs".into(), "M".into()), ("new.txt".into(), "A".into()), ("renamed.txt".into(), "R".into()), ("gone.txt".into(), "D".into())]
+        );
+        let nn = "3\t1\tsrc/a.rs\0-\t-\tbin.dat\00\t0\t\0old.txt\0renamed.txt\0";
+        let m = parse_numstat(nn);
+        assert_eq!(m["src/a.rs"], (Some(3), Some(1)));
+        assert_eq!(m["bin.dat"], (None, None));
+        assert_eq!(m["renamed.txt"], (Some(0), Some(0)));
     }
 
     #[test]

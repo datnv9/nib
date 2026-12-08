@@ -114,6 +114,15 @@
     'sql query': 'Type a read-only SQL query, e.g. SELECT * FROM table_name LIMIT 100; Ctrl+Enter runs it',
     'include glob': 'Glob patterns, comma-separated, to limit the search: *.rs, src/**',
     'exclude glob': 'Glob patterns, comma-separated, to skip in the search: target/**, *.min.js',
+    'search as you type': 'Search as you type (runs 300 ms after the last keystroke). Turn off to search only when you press Enter; the choice is saved in this browser',
+    'collapse files': 'Fold every file group of the results',
+    'expand files': 'Open every file group of the results',
+    'branch': 'Branch whose commits are shown (view only: nothing is checked out)',
+    'base branch': 'Left side of the compare: a branch or commit (usually the current branch)',
+    'compare branch': 'Right side of the compare: a branch, a commit or the working tree',
+    'select for compare': 'Remember this commit, then press Compare on another commit in History',
+    'compare with working tree': 'Show what differs between this commit and the files on disk now, including uncommitted changes',
+    'clear': 'Forget the remembered commit',
     'search text': 'Text to search for in every file of the open folder. Press Enter to run the search',
     'search keys and values': 'Find nodes whose key or value contains this text', 'expand to level': 'Open the tree down to the chosen depth',
     'filter column': 'Limit the row filter to one column', 'filter loaded rows': 'Show only loaded rows containing this text',
@@ -131,6 +140,7 @@
     ['details for ', 'Show the details of this node'],
     ['changes:', 'Changed files in this folder (git status) with their diffs'],
     ['history:', 'Commit history (git log)'],
+    ['compare with ', 'List the files that differ between the two sides'],
   ];
   function autoTitle(e) {
     if (e.nodeType !== 1) return;
@@ -169,7 +179,8 @@
     diff: (r, p, o) => '#/diff/' + r + '/' + encPath(p) + qs(o || {}),
     conflict: (r, p) => '#/conflict/' + r + '/' + encPath(p),
     changes: (r) => '#/changes/' + r,
-    log: (r, p) => '#/log/' + r + (p ? '/' + encPath(p) : ''),
+    log: (r, p, o) => '#/log/' + r + (p ? '/' + encPath(p) : '') + qs(o || {}),
+    compareRef: (r, o) => '#/compare-ref/' + r + qs(o || {}),
     commit: (r, hash) => '#/commit/' + r + '/' + enc(hash),
     search: (r, o) => '#/search/' + r + qs(o || {}),
     compare: (a, b) => '#/compare' + qs({ a: a, b: b }),
@@ -252,15 +263,16 @@
   }
 
   // ---------- api ----------
-  async function api(path, params, body) {
+  async function api(path, params, body, signal) {
     const url = path + (params ? qs(params) : '');
     const init = { credentials: 'same-origin', headers: { Accept: 'application/json' } };
+    if (signal) init.signal = signal;
     if (body !== undefined) {
       init.method = 'POST'; init.headers['Content-Type'] = 'application/json'; init.body = JSON.stringify(body);
       const cs = S.info && S.info.edit && S.info.edit.csrf; if (cs) init.headers['X-Nib-CSRF'] = cs;
     }
     let r;
-    try { r = await fetch(url, init); } catch (e) { const er = new Error('Network error: server unreachable'); er.status = 0; throw er; }
+    try { r = await fetch(url, init); } catch (e) { const er = new Error('Network error: server unreachable'); er.status = 0; er.aborted = !!(e && e.name === 'AbortError'); throw er; }
     let data = null;
     try { data = await r.json(); } catch (e) { data = null; }
     if (!r.ok) {
@@ -341,7 +353,7 @@
   const defRoot = () => S.root || (S.info && S.info.roots[0] && S.info.roots[0].id) || 'r0';
   const rootName = (id) => { const r = S.info && S.info.roots.find((x) => x.id === id); return r ? r.name : id; };
   let renderId = 0;
-  const VIEWS = { home: vHome, tree: vTree, file: vFile, diff: vDiff, conflict: vConflict, changes: vChanges, log: vLog, commit: vCommit, search: vSearch, compare: vCompare, sqlite: vSqliteRoute };
+  const VIEWS = { home: vHome, tree: vTree, file: vFile, diff: vDiff, conflict: vConflict, changes: vChanges, log: vLog, commit: vCommit, search: vSearch, compare: vCompare, 'compare-ref': vCompareRef, sqlite: vSqliteRoute };
 
   async function render() {
     const my = ++renderId;
@@ -397,7 +409,7 @@
   }
   function setTabs(name) {
     const r = defRoot(), f = S.features;
-    const map = { home: 'recent', tree: 'files', file: 'files', sqlite: 'files', changes: 'changes', diff: 'changes', log: 'changes', commit: 'changes', compare: 'changes', search: 'search' };
+    const map = { home: 'recent', tree: 'files', file: 'files', sqlite: 'files', changes: 'changes', diff: 'changes', log: 'changes', commit: 'changes', compare: 'changes', 'compare-ref': 'changes', search: 'search' };
     const cur = map[name] || 'recent';
     const tabs = [['files', 'Files', HR.tree(r), 'folder'], ['changes', 'Changes', HR.changes(r), 'changes']];
     if (f.search !== false) tabs.push(['search', 'Search', HR.search(r), 'search']);
@@ -1300,16 +1312,18 @@
 
   async function vDiff(rt) {
     const root = rt.root, path = rt.rest, staged = rt.q.get('staged') === '1', commit = rt.q.get('commit') || '';
+    const base = rt.q.get('base') || '', head = rt.q.get('head') || '', mode = rt.q.get('mode') === 'fork' ? 'fork' : '';
     const CTX = ['3', '10', '25', '100', 'all'];
     const ctxN = CTX.includes(rt.q.get('context')) ? rt.q.get('context') : (CTX.includes(pref('dctx', '3')) ? pref('dctx', '3') : '3');
-    const d = await api('/api/diff', { root, path, staged: staged ? 1 : 0, commit, context: ctxN });
+    const d = await api('/api/diff', { root, path, staged: staged ? 1 : 0, commit, base, head, mode, context: ctxN });
     const sel = h('select', { class: 'inp', 'aria-label': 'Context lines' }, CTX.map((v) => h('option', { value: v, selected: v === ctxN, text: v === 'all' ? 'Full file' : v + ' context' })));
-    sel.addEventListener('change', () => { setPref('dctx', sel.value); location.hash = HR.diff(root, path, { staged: staged ? 1 : 0, commit, context: sel.value }); });
+    sel.addEventListener('change', () => { setPref('dctx', sel.value); location.hash = HR.diff(root, path, { staged: staged ? 1 : 0, commit, base, head, mode, context: sel.value }); });
     const node = h('div', null, h('h1', { text: path.split('/').pop() || 'Diff' }),
-      h('p', { class: 'note' }, (commit ? 'Commit ' + commit.slice(0, 8) + ' · ' : staged ? 'Staged · ' : 'Working tree · '), statEl(d.additions || 0, d.deletions || 0)),
+      h('p', { class: 'note' }, (base && head ? sideName(base) + (mode ? ' ... ' : ' → ') + sideName(head) + ' · ' : commit ? 'Commit ' + commit.slice(0, 8) + ' · ' : staged ? 'Staged · ' : 'Working tree · '), statEl(d.additions || 0, d.deletions || 0)),
       h('div', { class: 'bar' }, h('a', { class: 'btn', href: HR.file(root, path) }, icon('file'), 'Open file'), h('a', { class: 'btn', href: HR.reveal(root, path) }, icon('folder'), 'Show in Files'), h('a', { class: 'btn', href: HR.log(root, path) }, icon('clock'), 'History')),
       diffControls(sel), diffNotes(d), filesBlock(d.unified, d.hl));
-    return { node, crumbs: [{ label: 'Changes', href: HR.changes(root) }, { label: path || 'Diff' }], title: 'Diff ' + path };
+    const back = base && head ? [{ label: 'Compare', href: HR.compareRef(root, { base, head, mode }) }] : [{ label: 'Changes', href: HR.changes(root) }];
+    return { node, crumbs: back.concat([{ label: path || 'Diff' }]), title: 'Diff ' + path };
   }
 
   // ---------- merge conflicts ----------
@@ -1489,21 +1503,129 @@
   }
 
   // ---------- Log / Commit ----------
+  // branch list (local + remote); null when the folder is not a git repository
+  async function loadBranches(root) { try { return await api('/api/branches', { root }); } catch (e) { return null; } }
+  // as the desktop branch list: Local (checked-out branch first, marked), then one group per remote (full names: a closed select shows only the option text)
+  function branchSelect(label, br, cur) {
+    const opt = (b, text) => h('option', { value: b.name, selected: b.name === cur, text });
+    const local = (br.local || []).slice().sort((a, b) => (b.name === br.current) - (a.name === br.current));
+    const remotes = [];
+    for (const b of br.remote || []) { const r = b.name.split('/')[0]; if (!remotes.includes(r)) remotes.push(r); }
+    return h('select', { class: 'inp', 'aria-label': label },
+      local.length ? h('optgroup', { label: 'Local' }, local.map((b) => opt(b, b.name + (b.name === br.current ? ' (checked out)' : '')))) : null,
+      remotes.map((r) => h('optgroup', { label: r }, br.remote.filter((b) => b.name.split('/')[0] === r).map((b) => opt(b, b.name)))));
+  }
+  // full ref name for a branch shown by its short name (the API only resolves HEAD, hashes and refs/heads|remotes/...)
+  function fullRef(br, name) {
+    if (!br || !name) return name;
+    if (br.local.some((b) => b.name === name)) return 'refs/heads/' + name;
+    if (br.remote.some((b) => b.name === name)) return 'refs/remotes/' + name;
+    return name;
+  }
   async function vLog(rt) {
-    const root = rt.root || defRoot(), path = rt.rest, N = 50;
+    const root = rt.root || defRoot(), path = rt.rest, N = 50, ref = rt.q.get('ref') || '';
+    const br = await loadBranches(root);
     const list = h('ul', { class: 'list' }), more = h('div', { class: 'more' });
     let skip = 0;
     async function load() {
-      const d = await api('/api/log', { root, path, n: N, skip });
+      const d = await api('/api/log', { root, path, ref: fullRef(br, ref), n: N, skip });
       const cs = d.commits || [];
-      list.append(...cs.map((c) => h('li', null, h('a', { class: 'row', href: HR.commit(root, c.hash) },
-        h('span', { class: 't' }, h('span', { class: 'n', text: c.subject }), h('span', { class: 'm', text: (c.short || c.hash.slice(0, 8)) + ' · ' + c.author + ' · ' + fmtTime(c.date) + (c.files != null ? ' · ' + c.files + ' files' : '') })), icon('chev')))));
+      list.append(...cs.map((c) => h('li', { class: 'rowx' }, h('a', { class: 'row', href: HR.commit(root, c.hash) },
+        h('span', { class: 't' }, h('span', { class: 'n', text: c.subject }), h('span', { class: 'm', text: (c.short || c.hash.slice(0, 8)) + ' · ' + c.author + ' · ' + fmtTime(c.date) + (c.files != null ? ' · ' + c.files + ' files' : '') })), icon('chev')),
+        h('button', { class: 'btn sm cpk', type: 'button', 'data-hash': c.hash, 'data-sub': c.subject || '', onclick: (e) => pickClick(e.currentTarget) }))));
+      paintPicks();
       skip += cs.length;
       more.replaceChildren(cs.length >= N ? h('button', { class: 'btn', type: 'button', onclick: () => load().catch((e) => toast(e.message)) }, 'Load more') : h('span', { class: 'note', text: skip ? 'End of history.' : 'No commits.' }));
     }
+    // Select one commit, then Compare on another: opens the compare of the two (remembered for this browser tab)
+    const pickBar = h('div', { class: 'bar' });
+    function pickClick(b) {
+      const p = cmpPick(), mine = p && p.root === root ? p : null;
+      if (mine && mine.hash === b.dataset.hash) setCmpPick(null);
+      else if (mine) { location.hash = HR.compareRef(root, { base: mine.hash, head: b.dataset.hash }); return; }
+      else setCmpPick({ root, hash: b.dataset.hash, subject: b.dataset.sub.slice(0, 60) });
+      paintPicks();
+    }
+    function paintPicks() {
+      const p = cmpPick(), mine = p && p.root === root ? p : null;
+      for (const b of list.querySelectorAll('.cpk')) {
+        const me = !!mine && mine.hash === b.dataset.hash;
+        b.textContent = me ? 'Selected' : mine ? 'Compare' : 'Select';
+        b.setAttribute('aria-pressed', String(me));
+        b.title = me ? 'This commit is remembered for compare; press to forget it' : mine ? 'Compare the selected commit ' + mine.hash.slice(0, 8) + ' (left) with this one (right)' : 'Remember this commit, then press Compare on another commit';
+      }
+      pickBar.replaceChildren(...(mine ? [h('span', { class: 'note', text: 'Selected ' + mine.hash.slice(0, 8) + ' ' + (mine.subject || '') + ' – press Compare on another commit' }),
+        h('a', { class: 'btn sm', href: HR.compareRef(root, { base: mine.hash, head: 'worktree' }) }, 'Compare with working tree'),
+        h('button', { class: 'btn sm', type: 'button', onclick: () => { setCmpPick(null); paintPicks(); } }, 'Clear')] : []));
+      pickBar.hidden = !mine;
+    }
     await load();
-    const node = h('div', null, h('h1', { text: path ? 'History: ' + path.split('/').pop() : 'Commit history' }), h('div', { class: 'bar' }, rootPicker(root, (r) => HR.log(r))), list, more);
+    let pick = null, cmp = null;
+    if (br && (br.local.length || br.remote.length)) {
+      const cur = br.current || '';
+      pick = branchSelect('Branch', br, ref || cur);
+      pick.addEventListener('change', () => { location.hash = HR.log(root, path, { ref: pick.value === cur ? '' : pick.value }); });
+      if (ref && ref !== cur) cmp = h('a', { class: 'btn', href: HR.compareRef(root, { base: cur || 'HEAD', head: ref }) }, icon('changes'), 'Compare with ' + (cur || 'HEAD'));
+    }
+    const title = path ? 'History: ' + path.split('/').pop() : 'Commit history';
+    const node = h('div', null, h('h1', { text: ref ? title + ' · ' + ref : title }), h('div', { class: 'bar' }, rootPicker(root, (r) => HR.log(r)), pick, cmp), pickBar, list, more);
     return { node, crumbs: path ? rootCrumbs(root, path, 'file').concat([{ label: 'History' }]).map((c, i, a) => (i === a.length - 2 ? { label: c.label, href: HR.file(root, path) } : c)) : [{ label: rootName(root), href: HR.tree(root) }, { label: 'History' }], title: 'History' };
+  }
+  // a compare side for display: branch name as is, a commit hash shortened, `worktree` spelled out
+  function sideName(v) { return v === 'worktree' ? 'Working tree' : /^[0-9a-f]{40,64}$/i.test(v || '') ? v.slice(0, 7) : v; }
+  // commit remembered by "Select" (this tab only), for comparing two commits
+  function cmpPick() { return pref('cmpPick', null); }
+  function setCmpPick(v) { setPref('cmpPick', v); }
+  // what differs between two branches / commits (or a commit and the working tree), as on the desktop Git tab:
+  // "Only on <right>" (commits the right side has, since they forked) and "Only on <left>"; each file opens that diff
+  async function vCompareRef(rt) {
+    const root = rt.root || defRoot();
+    const br = (await loadBranches(root)) || { local: [], remote: [], current: '' };
+    const base = rt.q.get('base') || br.current || 'HEAD', head = rt.q.get('head') || '';
+    const known = new Set(br.local.concat(br.remote).map((b) => b.name));
+    const pick = (lbl, v, wt) => {
+      const s = branchSelect(lbl, br, v);
+      if (v && !known.has(v) && v !== 'worktree') s.prepend(h('option', { value: v, selected: true, text: sideName(v) }));
+      if (wt) s.append(h('option', { value: 'worktree', selected: v === 'worktree', text: 'Working tree' }));
+      return s;
+    };
+    const bs = pick('Base branch', base, false), hs = pick('Compare branch', head, true);
+    if (!head) hs.prepend(h('option', { value: '', selected: true, text: 'Choose a branch…' }));
+    const go = () => { if (bs.value && hs.value) location.hash = HR.compareRef(root, { base: bs.value, head: hs.value }); };
+    bs.addEventListener('change', go); hs.addEventListener('change', go);
+    const out = h('div');
+    const fileList = (d) => h('ul', { class: 'list' }, d.files.map((f) => h('li', null, h('a', { class: 'row', href: HR.diff(root, f.path, { base: d.base, head: d.head, mode: d.fork ? 'fork' : '' }) }, gitBadge(String(f.status || 'M').charAt(0)),
+      h('span', { class: 't' }, h('span', { class: 'n', text: f.path })), statEl(f.additions || 0, f.deletions || 0)))));
+    // one list: a heading (title, "n commits, m files"), folded when long or empty
+    const group = (title, d, tip) => {
+      const n = d.files.length, sub = !n && !d.commits ? 'No differences' : (d.commits != null ? d.commits + ' commit' + (d.commits === 1 ? '' : 's') + ' · ' : '') + n + ' file' + (n === 1 ? '' : 's') + (d.truncated ? ' (list truncated)' : '');
+      return h('details', { class: 'cmpg', open: n > 0 && n <= 12 }, h('summary', { title: tip }, h('span', { class: 'n', text: title }), h('span', { class: 'note', text: sub })),
+        n ? fileList(d) : h('p', { class: 'note', text: 'Nothing here.' }));
+    };
+    if (head) {
+      const L = sideName(base), R = sideName(head), q = (b, hd, mode) => api('/api/range', { root, base: b, head: hd, mode });
+      const bf = fullRef(br, base), hf = head === 'worktree' ? 'worktree' : fullRef(br, head);
+      try {
+        if (head === 'worktree') {
+          const d = await q(bf, 'worktree', '');
+          out.append(d.files.length ? group('Changed since ' + L, d, 'Files on disk now (committed or not) that differ from ' + L) : h('p', { class: 'note', role: 'status', text: 'The working tree matches ' + L + ': nothing differs.' }));
+        } else {
+          // both directions at once; the reverse list is unused when the two share no history or are the same commit
+          const [d, e] = await Promise.all([q(bf, hf, 'fork'), q(hf, bf, 'fork')]);
+          if (d.base === d.head) out.append(h('p', { class: 'note', role: 'status', text: 'Both point to the same commit: nothing differs.' }));
+          else if (d.fell) {
+            const a = await q(bf, hf, '');
+            out.append(h('p', { class: 'note', role: 'status', text: 'No common history' }), group('All differences (' + L + ' → ' + R + ')', a, 'These two share no history, so this lists every file that differs'));
+          } else {
+            out.append(group('Only on ' + R, d, 'What ' + R + ' changed since it forked from ' + L),
+              group('Only on ' + L, e, 'What ' + L + ' changed since it forked from ' + R));
+          }
+        }
+      } catch (e) { out.append(errorCard(e)); }
+    }
+    const node = h('div', null, h('h1', { text: 'Compare' }),
+      h('div', { class: 'bar' }, rootPicker(root, (r) => HR.compareRef(r)), h('label', { class: 'chk' }, 'Left ', bs), h('label', { class: 'chk' }, 'Right ', hs)), out);
+    return { node, crumbs: [{ label: rootName(root), href: HR.tree(root) }, { label: 'History', href: HR.log(root) }, { label: 'Compare' }], title: 'Compare' };
   }
   async function vCommit(rt) {
     const root = rt.root, hash = rt.rest;
@@ -1522,6 +1644,11 @@
       h('ul', { class: 'list' }, (d.files || []).map((f) => h('li', null, h('a', { class: 'row', href: HR.diff(root, f.path, { commit: hash }) }, gitBadge(String(f.status || 'M').charAt(0)),
         h('span', { class: 't' }, h('span', { class: 'n', text: f.path })), statEl(f.additions || 0, f.deletions || 0))))),
       h('div', { class: 'bar' }, fullBtn), full);
+    const full40 = d.hash || hash, br = await loadBranches(root), cur = (br && br.current) || 'HEAD';
+    node.querySelector('.card').before(h('div', { class: 'bar' },
+      h('a', { class: 'btn sm', href: HR.compareRef(root, { base: full40, head: cur }) }, 'Compare with ' + cur),
+      h('a', { class: 'btn sm', href: HR.compareRef(root, { base: full40, head: 'worktree' }) }, 'Compare with working tree'),
+      h('button', { class: 'btn sm', type: 'button', onclick: (e) => { setCmpPick({ root, hash: full40, subject: (d.message || '').split('\n')[0].slice(0, 60) }); e.target.textContent = 'Selected'; toast('Commit remembered: press Compare on another commit in History'); } }, 'Select for compare')));
     return { node, crumbs: [{ label: rootName(root), href: HR.tree(root) }, { label: 'History', href: HR.log(root) }, { label: (d.hash || hash).slice(0, 8) }], title: 'Commit' };
   }
 
@@ -1533,29 +1660,65 @@
     query.value = q.get('q') || '';
     const opt = (k, label) => { const c = h('input', { type: 'checkbox' }); c.checked = q.get(k) === '1'; return [c, h('label', { class: 'chk' }, c, label)]; };
     const [reC, reL] = opt('regex', 'Regex'), [caC, caL] = opt('case', 'Match case'), [woC, woL] = opt('word', 'Whole word');
+    const liveC = h('input', { type: 'checkbox' }); try { liveC.checked = localStorage.getItem('nib-search-live') !== '0'; } catch (e) { liveC.checked = true; }
+    const liveL = h('label', { class: 'chk' }, liveC, 'Search as you type');
     const inc = h('input', { class: 'inp', placeholder: 'Include glob (e.g. *.rs)', 'aria-label': 'Include glob', autocapitalize: 'off' }); inc.value = q.get('include') || '';
     const exc = h('input', { class: 'inp', placeholder: 'Exclude glob', 'aria-label': 'Exclude glob', autocapitalize: 'off' }); exc.value = q.get('exclude') || '';
     const picker = rootPicker(root, (r) => HR.search(r));
     const out = h('div');
-    const form = h('form', { role: 'search', onsubmit: (e) => { e.preventDefault(); location.hash = HR.search(picker ? picker.value : root, { q: query.value, regex: reC.checked, case: caC.checked, word: woC.checked, include: inc.value, exclude: exc.value }); } },
-      h('div', { class: 'bar' }, picker, query, h('button', { class: 'btn pri', type: 'submit' }, icon('search'), 'Search')),
-      h('div', { class: 'bar' }, reL, caL, woL), h('div', { class: 'cols2' }, inc, exc));
-    const node = h('div', null, h('h1', { text: 'Search' }), form, out);
-    if (q.get('q')) {
-      out.append(h('p', { class: 'muted', text: 'Searching…' }));
+    let ctl = null, timer = 0;
+    const params = () => ({ q: query.value, regex: reC.checked, case: caC.checked, word: woC.checked, include: inc.value, exclude: exc.value });
+    async function run() {
+      clearTimeout(timer);
+      if (ctl) ctl.abort();
+      const p = params();
+      if (!node.isConnected) return;
+      history.replaceState(null, '', HR.search(picker ? picker.value : root, p));
+      if (!p.q) { out.replaceChildren(); return; }
+      const my = (ctl = new AbortController());
+      out.replaceChildren(h('p', { class: 'muted', role: 'status', text: 'Searching…' }));
       try {
-        const d = await api('/api/search', { root, q: q.get('q'), regex: q.get('regex') === '1' ? 1 : 0, case: q.get('case') === '1' ? 1 : 0, word: q.get('word') === '1' ? 1 : 0, include: q.get('include'), exclude: q.get('exclude') });
-        const hits = d.hits || [], by = new Map();
-        for (const x of hits) { if (!by.has(x.path)) by.set(x.path, []); by.get(x.path).push(x); }
-        out.replaceChildren(h('p', { class: 'note', role: 'status', text: hits.length + ' match(es) in ' + (d.files != null ? d.files : by.size) + ' file(s)' + (d.truncated ? ' – results truncated, refine your search' : '') }));
-        for (const [p, hs] of by) out.append(h('div', { class: 'list' }, h('div', { class: 'fhead', text: p }), hs.map((x) => hitRow(root, x))));
-      } catch (e) { out.replaceChildren(errorCard(e)); }
+        const d = await api('/api/search', { root, q: p.q, regex: p.regex ? 1 : 0, case: p.case ? 1 : 0, word: p.word ? 1 : 0, include: p.include, exclude: p.exclude }, undefined, my.signal);
+        if (ctl === my) out.replaceChildren(...searchResults(root, d));
+      } catch (e) { if (!e.aborted && ctl === my) out.replaceChildren(errorCard(e)); }
     }
+    const later = () => { if (liveC.checked) { clearTimeout(timer); timer = setTimeout(run, 300); } };
+    liveC.addEventListener('change', () => { try { localStorage.setItem('nib-search-live', liveC.checked ? '1' : '0'); } catch (e) { /* ignore */ } if (liveC.checked) later(); });
+    for (const el of [query, inc, exc]) el.addEventListener('input', later);
+    for (const el of [reC, caC, woC]) el.addEventListener('change', later);
+    const form = h('form', { role: 'search', onsubmit: (e) => { e.preventDefault(); run(); } },
+      h('div', { class: 'bar' }, picker, query, h('button', { class: 'btn pri', type: 'submit' }, icon('search'), 'Search')),
+      h('div', { class: 'bar' }, reL, caL, woL, liveL), h('div', { class: 'cols2' }, inc, exc));
+    const node = h('div', null, h('h1', { text: 'Search' }), form, out);
+    if (q.get('q')) setTimeout(run, 0);
     return { node, crumbs: [{ label: rootName(root), href: HR.tree(root) }, { label: 'Search' }], title: 'Search' };
   }
+  // results grouped by file: collapsible group (file name, dim folder, match count) with the hit rows below
+  function searchResults(root, d) {
+    const hits = d.hits || [], by = new Map();
+    for (const x of hits) { if (!by.has(x.path)) by.set(x.path, []); by.get(x.path).push(x); }
+    const groups = [...by].map(([p, hs]) => {
+      const i = p.lastIndexOf('/');
+      return h('details', { class: 'sgrp list', open: true },
+        h('summary', { class: 'fhead', title: p }, h('span', { class: 'nm' }, i >= 0 ? h('span', { class: 'dir', text: p.slice(0, i + 1) }) : null, p.slice(i + 1)), h('span', { class: 'cnt', text: String(hs.reduce((a, x) => a + ((x.ms && x.ms.length) || 1), 0)) })),
+        hs.map((x) => hitRow(root, x)));
+    });
+    const all = (open) => () => { for (const g of groups) g.open = open; };
+    const nm = hits.reduce((a, x) => a + ((x.ms && x.ms.length) || 1), 0);
+    const head = h('p', { class: 'note', role: 'status', text: nm + ' match(es) in ' + by.size + ' of ' + (d.files != null ? d.files : by.size) + ' file(s)' + (d.truncated ? ' – results truncated, refine your search' : '') });
+    const bar = groups.length > 1 ? h('div', { class: 'bar' }, h('button', { class: 'btn sm', type: 'button', onclick: all(false) }, 'Collapse files'), h('button', { class: 'btn sm', type: 'button', onclick: all(true) }, 'Expand files')) : null;
+    return [head, bar, ...groups].filter(Boolean);
+  }
+  // offsets from the server count characters (code points), so index by code point, not UTF-16 unit
   function hitRow(root, x) {
-    const t = String(x.text || ''), c = Math.max(0, Math.min(t.length, (x.col || 1) - 1)), l = Math.min(x.mlen || 0, t.length - c);
-    const line = l > 0 ? [t.slice(0, c), h('mark', { text: t.slice(c, c + l) }), t.slice(c + l)] : [t];
+    const t = Array.from(String(x.text || '')), line = [];
+    let at = 0;
+    for (const [c1, n] of (x.ms || [[x.col || 1, x.mlen || 0]])) {
+      const c = Math.max(at, Math.min(t.length, c1 - 1)), l = Math.min(n, t.length - c);
+      if (l <= 0) continue;
+      line.push(t.slice(at, c).join(''), h('mark', { text: t.slice(c, c + l).join('') })); at = c + l;
+    }
+    line.push(t.slice(at).join(''));
     return h('a', { class: 'hit', href: HR.file(root, x.path, { line: x.line }) }, h('span', { class: 'ln2', text: String(x.line) }), line);
   }
 

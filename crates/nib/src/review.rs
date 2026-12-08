@@ -133,7 +133,11 @@ impl Nib {
         if self.git_trust != Some(true) { cx.notify(); return; }
         let jobs: Vec<(PathBuf, String, Kind)> = self.tabs.iter().filter_map(|t| t.diff.as_ref()).filter(|d| d.kind != Kind::Conflict && d.commit.is_none()).map(|d| (d.repo.clone(), d.path.clone(), d.kind)).collect();
         for (r, p, k) in jobs { Self::spawn_load(r, p, k, None, cx); }
+        // compares against the working tree (`<hash>..`) follow the files on disk too
+        let wt: Vec<(PathBuf, String, Kind, String)> = self.tabs.iter().filter_map(|t| t.diff.as_ref()).filter_map(|d| d.commit.as_ref().filter(|c| c.ends_with("..") && !c.ends_with("...")).map(|c| (d.repo.clone(), d.path.clone(), d.kind, c.clone()))).collect();
+        for (r, p, k, c) in wt { Self::spawn_load(r, p, k, Some(c), cx); }
         self.blame_touch(0, false, cx);
+        if self.side_changes { self.gv_reload(cx); }
         if self.git_busy { self.git_again = true; return; }
         self.git_busy = true;
         cx.spawn(async move |this, cx| {
@@ -233,22 +237,27 @@ impl Nib {
         self.activate(self.tabs.len() - 1, cx);
     }
 
-    /// Read-only diff tab of `git show <hash> -- <file>` (opened from the blame card / gutter).
+    /// Read-only diff tab of `git show <hash> -- <file>` (opened from the blame card / gutter / Git tab history).
     pub fn open_commit_diff(&mut self, hash: String, file: String, summary: String, cx: &mut Context<Self>) {
+        let short = git::short(&hash).to_string();
+        let msg = if summary.is_empty() { format!("Commit {short}") } else { format!("Commit {short}: {summary}") };
+        self.open_ref_diff(hash, file, short, msg, cx);
+    }
+
+    /// Read-only diff tab of one file at `tag` (a commit hash, or `<base>...<tip>` for a branch compare); `suffix` goes in the tab name.
+    pub fn open_ref_diff(&mut self, tag: String, file: String, suffix: String, msg: String, cx: &mut Context<Self>) {
         let Some(repo) = self.git_root.clone() else { return };
         if self.git_trust != Some(true) { return; }
-        let short = hash[..hash.len().min(7)].to_string();
-        if let Some(i) = self.tabs.iter().position(|t| t.diff.as_ref().is_some_and(|d| d.commit.as_deref() == Some(hash.as_str()) && d.path == file)) { self.activate(i, cx); return; }
+        if let Some(i) = self.tabs.iter().position(|t| t.diff.as_ref().is_some_and(|d| d.commit.as_deref() == Some(tag.as_str()) && d.path == file)) { self.activate(i, cx); return; }
         let state = new_state(&repo.join(&file), self.diff_full, cx);
         let subs = vec![cx.observe(&state, |_, _, cx| cx.notify())];
-        let msg = if summary.is_empty() { format!("Commit {short}") } else { format!("Commit {short}: {summary}") };
-        let d = DiffTab { repo: repo.clone(), path: file.clone(), kind: Kind::Conflict, state, fp: None, sel: None, split: true, notice: Some("Loading...".into()), msg, last: None, confirm: None, merge: None, commit: Some(hash.clone()), _subs: subs };
-        Self::spawn_load(repo.clone(), file.clone(), Kind::Conflict, Some(hash), cx);
+        let d = DiffTab { repo: repo.clone(), path: file.clone(), kind: Kind::Conflict, state, fp: None, sel: None, split: true, notice: Some("Loading...".into()), msg, last: None, confirm: None, merge: None, commit: Some(tag.clone()), _subs: subs };
+        Self::spawn_load(repo.clone(), file.clone(), Kind::Conflict, Some(tag), cx);
         let full = repo.join(&file);
         let id = { self.tab_seq += 1; self.tab_seq };
         self.tabs.push(Tab {
             id,
-            name: format!("{} ({short})", name_of(&PathBuf::from(&file))), path: full.clone(), buf: Buf::Err(String::new()), scroll: UniformListScrollHandle::new(), hscroll: 0.0,
+            name: format!("{} ({suffix})", name_of(&PathBuf::from(&file))), path: full.clone(), buf: Buf::Err(String::new()), scroll: UniformListScrollHandle::new(), hscroll: 0.0,
             max_w: Rc::new(Cell::new(0.0)), sel: Sel::default(), goal: None, hint: None, hl: Rc::new(std::cell::RefCell::new(hl::Hl::new(&full))), diff: Some(d), blame: Default::default(), x: Default::default(),
         });
         self.activate(self.tabs.len() - 1, cx);

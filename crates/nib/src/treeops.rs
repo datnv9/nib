@@ -15,7 +15,9 @@ use crate::{fileicons, fsys, hl, icon_img, name_of, Dialog, Nib, FF};
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum TAct { Sep, Open, OpenSide, Reveal, Terminal, SelCompare, CompareWith, CopyPath, CopyRel, Rename, Delete, NewFile, NewFolder, FindIn, Refresh,
     // Changes list entries only
-    OpenChanges, RevealInTree, StageFile, DiscardFile }
+    OpenChanges, RevealInTree, StageFile, DiscardFile,
+    // Git tab History commits only
+    GShow, GCmpHead, GCmpWork, GCmpPick, GCmpWithPick, GCopyHash }
 
 /// A Changes list entry the menu was opened on: path relative to the repository, group, status code.
 #[derive(Clone)]
@@ -24,7 +26,7 @@ pub(crate) struct GitTarget { pub path: String, pub kind: Kind, pub code: char }
 /// Open tree context menu: where it was opened and the row it belongs to (None = empty area).
 /// `git` is set for a menu opened on the Changes list (then `target` is that file's full path).
 #[derive(Clone)]
-pub(crate) struct TMenu { pub at: Point<Pixels>, pub target: Option<(PathBuf, bool)>, pub git: Option<GitTarget> }
+pub(crate) struct TMenu { pub at: Point<Pixels>, pub target: Option<(PathBuf, bool)>, pub git: Option<GitTarget>, pub gc: Option<crate::gitview::Side> }
 
 #[derive(Clone)]
 pub(crate) enum EditKind { Rename(PathBuf), New { dir: PathBuf, folder: bool } }
@@ -58,7 +60,7 @@ impl Nib {
         self.menu = None; self.col_menu = None; self.lang_menu = None;
         if let Some((p, _)) = &target { self.selected = Some(p.clone()); }
         self.tree_focus = true; self.find_active = false;
-        self.tmenu = Some(TMenu { at, target, git: None });
+        self.tmenu = Some(TMenu { at, target, git: None, gc: None });
         cx.notify();
     }
 
@@ -68,7 +70,7 @@ impl Nib {
         self.tedit_cancel();
         self.menu = None; self.col_menu = None; self.lang_menu = None;
         self.sel_change = Some((path.clone(), kind));
-        self.tmenu = Some(TMenu { at, target: Some((repo.join(&path), false)), git: Some(GitTarget { path, kind, code }) });
+        self.tmenu = Some(TMenu { at, target: Some((repo.join(&path), false)), git: Some(GitTarget { path, kind, code }), gc: None });
         cx.notify();
     }
 
@@ -150,27 +152,27 @@ impl Nib {
     }
 
     pub(crate) fn tree_menu_popup(&self, m: &TMenu, p: Palette, cx: &mut Context<Self>) -> Div {
-        let items = match &m.git { Some(g) => self.change_menu_items(g), None => self.tree_menu_items(&m.target) };
+        let items = match (&m.git, &m.gc) { (_, Some(c)) => self.gv_commit_menu_items(c), (Some(g), _) => self.change_menu_items(g), _ => self.tree_menu_items(&m.target) };
         let seps = items.iter().filter(|i| i.2 == TAct::Sep).count() as f32;
         let (w, h) = (260.0f32, (items.len() as f32 - seps) * 28.0 + seps * 9.0 + 10.0);
         let x = f32::from(m.at.x).min(self.vp_w - w - 4.0).max(4.0);
         let y = f32::from(m.at.y).min(self.vp_h - h - 4.0).max(4.0);
         let dark = self.mode.is_dark();
         let bg: Hsla = if dark { hsla(0., 0., 0.17, 1.) } else { hsla(0., 0., 0.98, 1.) };
-        let (target, git) = (m.target.clone(), m.git.clone());
+        let (target, git, gc) = (m.target.clone(), m.git.clone(), m.gc.clone());
         div().absolute().top(px(y)).left(px(x)).occlude().w(px(w)).p_1().rounded(px(RADIUS)).bg(bg).shadow_lg()
             .border_1().border_color(p.border).text_sm().text_color(p.fg).flex().flex_col()
             .children(items.into_iter().enumerate().map(|(k, (label, hint, act))| {
                 if act == TAct::Sep { return div().h(px(1.)).mx_2().my_1().bg(p.border).into_any_element(); }
-                let (t, g) = (target.clone(), git.clone());
+                let (t, g, c) = (target.clone(), git.clone(), gc.clone());
                 h_flex().id(("tm", k)).h(px(28.)).px_2().gap_6().items_center().justify_between().rounded(px(theme::CTRL)).cursor_pointer()
                     .hover(|d| d.bg(p.hover)).active(|d| d.bg(p.border))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.tmenu = None;
-                        match g.clone() { Some(g) => this.change_act(act, g, cx), None => this.tree_act(act, t.clone(), cx) }
+                        match (g.clone(), c.clone()) { (_, Some(c)) => this.gv_commit_act(act, c, cx), (Some(g), _) => this.change_act(act, g, cx), _ => this.tree_act(act, t.clone(), cx) }
                         cx.notify();
                     }))
-                    .tooltip(crate::tip(match act { TAct::Sep => "", TAct::Open => "Open this file in a tab", TAct::OpenSide => "Open this file in the pane on the other side", TAct::Reveal => "Show it in Windows File Explorer", TAct::Terminal => "Open the built-in terminal in this folder", TAct::SelCompare => "Remember this file, then pick another and choose Compare with Selected", TAct::CompareWith => "Open a side-by-side compare of the remembered file and this one", TAct::CopyPath => "Copy the full path to the clipboard", TAct::CopyRel => "Copy the path relative to the open folder", TAct::Rename => "Rename it in place", TAct::Delete => "Delete it; asks first and moves it to the Recycle Bin", TAct::NewFile => "Create a new file here", TAct::NewFolder => "Create a new folder here", TAct::FindIn => "Search for text in this folder only", TAct::Refresh => "Re-read the file tree from disk", TAct::OpenChanges => "Open this file's diff", TAct::RevealInTree => "Switch to Files and select this file in the tree", TAct::StageFile => "Stage this file, or unstage it if it is already staged", TAct::DiscardFile => "Discard the changes in this file; asks first, cannot be undone" })).child(div().child(label)).child(div().text_xs().text_color(p.fg_dim).truncate().max_w(px(110.)).child(hint))
+                    .tooltip(crate::tip(match act { TAct::Sep => "", TAct::Open => "Open this file in a tab", TAct::OpenSide => "Open this file in the pane on the other side", TAct::Reveal => "Show it in Windows File Explorer", TAct::Terminal => "Open the built-in terminal in this folder", TAct::SelCompare => "Remember this file, then pick another and choose Compare with Selected", TAct::CompareWith => "Open a side-by-side compare of the remembered file and this one", TAct::CopyPath => "Copy the full path to the clipboard", TAct::CopyRel => "Copy the path relative to the open folder", TAct::Rename => "Rename it in place", TAct::Delete => "Delete it; asks first and moves it to the Recycle Bin", TAct::NewFile => "Create a new file here", TAct::NewFolder => "Create a new folder here", TAct::FindIn => "Search for text in this folder only", TAct::Refresh => "Re-read the file tree from disk", TAct::OpenChanges => "Open this file's diff", TAct::RevealInTree => "Switch to Files and select this file in the tree", TAct::StageFile => "Stage this file, or unstage it if it is already staged", TAct::DiscardFile => "Discard the changes in this file; asks first, cannot be undone", TAct::GShow => "List the files this commit changed", TAct::GCmpHead => "Show what differs between this commit and the current branch", TAct::GCmpWork => "Show what differs between this commit and the files on disk now, including uncommitted changes", TAct::GCmpPick => "Remember this commit, then right-click another and choose Compare with Selected", TAct::GCmpWithPick => "Compare the remembered commit (left) with this one (right)", TAct::GCopyHash => "Copy the full commit hash to the clipboard" })).child(div().child(label)).child(div().text_xs().text_color(p.fg_dim).truncate().max_w(px(110.)).child(hint))
                     .into_any_element()
             }))
     }
@@ -205,14 +207,14 @@ impl Nib {
             }
             TAct::FindIn => {
                 let rel = fsys::rel_path(&root, &path).unwrap_or_default();
-                self.find.inc.set(&include_glob(&rel)); self.find.inc.all = false;
+                self.find.inc.set(&include_glob(&rel)); self.find.inc.deselect();
                 self.find.show_filters = true; self.side_search = true; self.side_changes = false;
                 self.find_active = true; self.find.focus = FF::Q;
                 if !self.find.q.text.is_empty() { self.folder_search(cx); }
                 self.save_settings();
             }
             TAct::Refresh => self.refresh_tree(cx),
-            TAct::OpenChanges | TAct::StageFile | TAct::DiscardFile => {}
+            TAct::OpenChanges | TAct::StageFile | TAct::DiscardFile | TAct::GShow | TAct::GCmpHead | TAct::GCmpWork | TAct::GCmpPick | TAct::GCmpWithPick | TAct::GCopyHash => {}
             TAct::RevealInTree => self.reveal_in_tree(path, cx),
         }
         cx.notify();
@@ -262,10 +264,8 @@ impl Nib {
             "enter" => self.tedit_commit(cx),
             "tab" | "up" | "down" | "pageup" | "pagedown" => {}
             _ => {
-                let ctrl = k.modifiers.control && !k.modifiers.alt;
-                let clip = if ctrl && key == "v" { cx.read_from_clipboard().and_then(|c| c.text()) } else { None };
                 if let Some(e) = self.tedit.as_mut() {
-                    if e.inp.key(key, k.key_char.as_deref(), ctrl, clip) == Some(true) {
+                    if e.inp.handle(k, cx) == Some(true) {
                         e.err = if e.inp.text.is_empty() { None } else { fsys::name_error(&e.inp.text) };
                     }
                 }
@@ -387,14 +387,9 @@ impl Nib {
     /// Inline name input (placeholder row of New File / New Folder, or the name cell of a renamed row).
     pub(crate) fn tree_input(e: &TEdit, p: Palette) -> Div {
         let inp = &e.inp;
-        let bar = || div().w(px(1.)).h(px(14.)).flex_none().bg(p.fg);
         let base = div().h(px(20.)).px_1().flex().flex_1().min_w_0().items_center().rounded(px(4.)).bg(p.editor)
-            .border_1().border_color(if e.err.is_some() { p.error } else { p.accent }).text_sm().overflow_hidden().whitespace_nowrap().text_color(p.fg);
-        if inp.text.is_empty() { return base.child(bar()); }
-        if inp.all { return base.child(div().bg(p.selection).child(inp.text.clone())); }
-        let b = inp.text.char_indices().nth(inp.cur).map(|x| x.0).unwrap_or(inp.text.len());
-        let (l, r) = inp.text.split_at(b);
-        base.child(l.to_string()).child(bar()).child(r.to_string())
+            .border_1().border_color(if e.err.is_some() { p.error } else { p.accent }).text_sm().overflow_hidden().whitespace_nowrap().text_color(p.fg).cursor_text();
+        base.child(crate::input::text_row(inp, true, p, 14., None))
     }
 
     pub(crate) fn tree_icon_for_input(e: &TEdit) -> Img {
@@ -429,10 +424,8 @@ impl Nib {
         match k.key.as_str() {
             "escape" => self.lang_menu = None,
             "enter" => { if let Some((_, l)) = self.lang_items().first().copied() { self.set_lang(l, cx); } }
-            key => {
-                let ctrl = k.modifiers.control && !k.modifiers.alt;
-                let clip = if ctrl && key == "v" { cx.read_from_clipboard().and_then(|c| c.text()) } else { None };
-                if let Some(i) = self.lang_menu.as_mut() { i.key(key, k.key_char.as_deref(), ctrl, clip); }
+            _ => {
+                if let Some(i) = self.lang_menu.as_mut() { i.handle(k, cx); }
             }
         }
         cx.notify();
