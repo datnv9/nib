@@ -338,13 +338,13 @@ impl Nib {
     // ---------------- views ----------------
     pub fn changes_view(&self, p: Palette, cx: &mut Context<Self>) -> Div {
         if self.git_trust == Some(false) {
-            return div().child(div().id("git-untrusted").px_3().text_sm().text_color(p.fg_dim).cursor_pointer().child("Git is off for this folder (not trusted). Click to trust it.")
+            return div().child(div().id("git-untrusted").px_3().text_sm().text_color(p.fg_dim).cursor_pointer().child("Git is off for this folder (not trusted). Click to trust it.").tooltip(crate::tip("Nib does not run git here until you trust this folder; click to allow git (status, diffs, blame)"))
                 .on_click(cx.listener(|this, _, _, cx| { this.git_trust = Some(true); this.refresh_git(cx); cx.notify(); })));
         }
         if self.changes.is_empty() {
             let msg = self.git_err.clone().unwrap_or_else(|| if self.git_busy { "Loading…".into() } else { "No changes".into() });
             if self.git_err.is_some() && nib_web::gitbin::find().is_none() {
-                return div().child(div().id("git-missing").px_3().text_sm().text_color(p.fg_dim).cursor_pointer().child(msg)
+                return div().child(div().id("git-missing").px_3().text_sm().text_color(p.fg_dim).cursor_pointer().child(msg).tooltip(crate::tip("Git was not found; click to download or install it"))
                     .on_click(cx.listener(|this, _, _, cx| { this.dialog = Some(crate::Dialog::GetGit); cx.notify(); })));
             }
             return div().px_3().text_sm().text_color(p.fg_dim).child(msg);
@@ -359,13 +359,13 @@ impl Nib {
                         let open = coll & (1 << kind.order()) == 0;
                         Some(h_flex().id(("ch-h", ix)).w_full().h(px(26.)).mx_1().pl_1().pr_2().gap_1().items_center().rounded(px(theme::CTRL)).text_xs().text_color(p.fg_dim).cursor_pointer()
                             .hover(|d| d.bg(p.hover))
-                            .on_click(cx.listener(move |this, _, _, cx| { this.ch_coll ^= 1 << kind.order(); this.rebuild_crows(); cx.notify(); }))
+                            .tooltip(crate::tip(if open { "Collapse this group of files" } else { "Expand this group of files" })).on_click(cx.listener(move |this, _, _, cx| { this.ch_coll ^= 1 << kind.order(); this.rebuild_crows(); cx.notify(); }))
                             .child(crate::chev(open, p.fg_dim))
                             .child(div().flex_1().child(kind.title().to_uppercase()))
                             .when_some(act, |d, a| d.child(div().id(("ch-ha", ix)).px_2().h(px(20.)).flex().items_center().rounded(px(theme::CTRL - 1.0)).cursor_pointer()
                                 .hover(|d| d.bg(p.border).text_color(p.fg)).child(a)
-                                .on_click(cx.listener(move |this, _, _, cx| { this.group_op(kind, cx); cx.stop_propagation(); }))))
-                            .child(div().min_w(px(18.)).h(px(16.)).px_1().flex().items_center().justify_center().rounded_full().bg(p.border).text_color(p.fg).child(n.to_string()))
+                                .tooltip(crate::tip(if kind == Kind::Staged { "Unstage every file in this group (git reset)" } else { "Stage every file in this group (git add)" })).on_click(cx.listener(move |this, _, _, cx| { this.group_op(kind, cx); cx.stop_propagation(); }))))
+                            .child(div().id(("ch-hn", ix)).tooltip(crate::tip("Number of files in this group")).min_w(px(18.)).h(px(16.)).px_1().flex().items_center().justify_center().rounded_full().bg(p.border).text_color(p.fg).child(n.to_string()))
                             .into_any_element())
                     }
                     CRow::Item(ci) => {
@@ -381,23 +381,23 @@ impl Nib {
                             .hover(|d| d.bg(p.border)).child(svg().path(icon).size(px(14.)).text_color(p.fg));
                         Some(h_flex().id(("ch", ix)).group(g.clone()).w_full().h(px(24.)).mx_1().pl_2().pr_1().gap_2().items_center().rounded(px(theme::CTRL)).text_sm().text_color(p.fg).cursor_pointer()
                             .when(sel, |d| d.bg(p.selection)).when(!sel, |d| d.hover(|d| d.bg(p.hover)))
-                            .on_click(cx.listener(move |this, _, _, cx| this.open_diff(ci, cx)))
+                            .tooltip(crate::tip(format!("{} ({}) - click to open its diff, right-click for more", c.path, kind.title()))).on_click(cx.listener(move |this, _, _, cx| this.open_diff(ci, cx)))
                             .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| { this.open_change_menu(ev.position, p4.clone(), kind, code, cx); cx.stop_propagation(); }))
                             .child(crate::icon_img(fileicons::file_id(&file)))
                             .child(div().flex_none().max_w(px(180.)).truncate().text_color(col).when(c.code == 'D', |d| d.line_through()).child(file))
                             .child(div().flex_1().min_w_0().truncate().text_xs().text_color(p.fg_dim).child(dir))
                             .child(h_flex().gap(px(2.)).flex_none().invisible().group_hover(g, |d| d.visible())
-                                .when(c.code != 'D', |d| d.child(abtn("ch-o", "icons/external-link.svg").on_click(cx.listener(move |this, _, _, cx| {
+                                .when(c.code != 'D', |d| d.child(abtn("ch-o", "icons/external-link.svg").tooltip(crate::tip("Open this file in an editor tab")).on_click(cx.listener(move |this, _, _, cx| {
                                     if let Some(r) = this.git_root.clone() { this.open_file(r.join(&p1), cx); }
                                     cx.stop_propagation();
                                 }))))
-                                .when(kind != Kind::Staged && kind != Kind::Conflict, |d| d.child(abtn("ch-d", "icons/undo-2.svg").on_click(cx.listener(move |this, _, _, cx| {
+                                .when(kind != Kind::Staged && kind != Kind::Conflict, |d| d.child(abtn("ch-d", "icons/undo-2.svg").tooltip(crate::tip("Discard the changes in this file; asks to confirm, cannot be undone")).on_click(cx.listener(move |this, _, _, cx| {
                                     this.dialog = Some(Dialog::Discard(p2.clone(), kind)); cx.stop_propagation(); cx.notify();
                                 }))))
-                                .child(abtn("ch-s", if kind == Kind::Staged { "icons/minus.svg" } else { "icons/plus.svg" }).on_click(cx.listener(move |this, _, _, cx| {
+                                .child(abtn("ch-s", if kind == Kind::Staged { "icons/minus.svg" } else { "icons/plus.svg" }).tooltip(crate::tip(if kind == Kind::Staged { "Unstage this file (git reset)" } else { "Stage this file (git add)" })).on_click(cx.listener(move |this, _, _, cx| {
                                     this.file_op(&p3, kind, cx); cx.stop_propagation();
                                 }))))
-                            .child(div().w(px(16.)).flex_none().text_xs().text_center().text_color(col).child(c.code.to_string()))
+                            .child(div().id(("ch-c", ix)).tooltip(crate::tip(crate::git_code_tip(c.code, false))).w(px(16.)).flex_none().text_xs().text_center().text_color(col).child(c.code.to_string()))
                             .into_any_element())
                     }
                 }
@@ -431,32 +431,32 @@ impl Nib {
         let kind = d.kind;
         let mut bar = h_flex().flex_none().flex_wrap().gap_2().p_2().items_center().border_b_1().border_color(p.border)
             .child(h_flex().p(px(2.)).gap(px(2.)).rounded(px(theme::CTRL)).bg(p.editor).border_1().border_color(p.border)
-                .child(seg("d-split", "Split", d.split).on_click(cx.listener(move |this, _, _, cx| this.set_diff_mode(i, true, cx))))
-                .child(seg("d-uni", "Unified", !d.split).on_click(cx.listener(move |this, _, _, cx| this.set_diff_mode(i, false, cx)))))
+                .child(seg("d-split", "Split", d.split).tooltip(crate::tip("Show old and new text side by side")).on_click(cx.listener(move |this, _, _, cx| this.set_diff_mode(i, true, cx))))
+                .child(seg("d-uni", "Unified", !d.split).tooltip(crate::tip("Show old and new text in one column with +/- lines")).on_click(cx.listener(move |this, _, _, cx| this.set_diff_mode(i, false, cx)))))
             .child(h_flex().p(px(2.)).gap(px(2.)).rounded(px(theme::CTRL)).bg(p.editor).border_1().border_color(p.border)
-                .child(seg("d-chg", "Changes", !self.diff_full).on_click(cx.listener(|this, _, _, cx| this.set_diff_full(false, cx))))
-                .child(seg("d-full", "Full file", self.diff_full).on_click(cx.listener(|this, _, _, cx| this.set_diff_full(true, cx)))));
+                .child(seg("d-chg", "Changes", !self.diff_full).tooltip(crate::tip("Show only the changed hunks with a little context")).on_click(cx.listener(|this, _, _, cx| this.set_diff_full(false, cx))))
+                .child(seg("d-full", "Full file", self.diff_full).tooltip(crate::tip("Show the whole file with the changes marked")).on_click(cx.listener(|this, _, _, cx| this.set_diff_full(true, cx)))));
         if d.notice.is_none() {
             if matches!(kind, Kind::Unstaged | Kind::Untracked) {
-                bar = bar.child(btn("d-stage", "Stage selection", true).on_click(cx.listener(move |this, _, _, cx| this.diff_sel_action(i, Action::Stage, cx))))
-                    .child(btn("d-reject", "Reject selection", false).on_click(cx.listener(move |this, _, _, cx| {
+                bar = bar.child(btn("d-stage", "Stage selection", true).tooltip(crate::tip("Stage only the selected lines (click line numbers, shift-click or drag for a range)")).on_click(cx.listener(move |this, _, _, cx| this.diff_sel_action(i, Action::Stage, cx))))
+                    .child(btn("d-reject", "Reject selection", false).tooltip(crate::tip("Remove the selected changed lines from the working file; asks to confirm, cannot be undone")).on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(d) = this.tabs.get_mut(i).and_then(|t| t.diff.as_mut()) { if d.sel.is_none() { d.msg = "Select lines first: click line numbers (shift-click or drag for a range)".into(); } else { d.confirm = Some(Confirm::Reject); } }
                         cx.notify();
                     })));
             }
             if kind == Kind::Staged {
-                bar = bar.child(btn("d-unstage", "Unstage selection", true).on_click(cx.listener(move |this, _, _, cx| this.diff_sel_action(i, Action::Unstage, cx))));
+                bar = bar.child(btn("d-unstage", "Unstage selection", true).tooltip(crate::tip("Move only the selected lines back out of the staged changes")).on_click(cx.listener(move |this, _, _, cx| this.diff_sel_action(i, Action::Unstage, cx))));
             }
         }
-        bar = bar.child(div().flex_1().min_w_0().truncate().text_xs().text_color(p.fg_dim).child(d.msg.clone()));
+        bar = bar.child(div().id("d-msg").tooltip(crate::tip(d.msg.clone())).flex_1().min_w_0().truncate().text_xs().text_color(p.fg_dim).child(d.msg.clone()));
         if matches!(kind, Kind::Unstaged | Kind::Untracked) {
-            bar = bar.child(btn("d-stage-all", "Stage all", false).on_click(cx.listener(move |this, _, _, cx| this.diff_file_op(i, FileOp::StageAll, cx))));
+            bar = bar.child(btn("d-stage-all", "Stage all", false).tooltip(crate::tip("Stage every change in this file (git add)")).on_click(cx.listener(move |this, _, _, cx| this.diff_file_op(i, FileOp::StageAll, cx))));
         }
         if kind == Kind::Staged {
-            bar = bar.child(btn("d-unstage-all", "Unstage all", false).on_click(cx.listener(move |this, _, _, cx| this.diff_file_op(i, FileOp::UnstageAll, cx))));
+            bar = bar.child(btn("d-unstage-all", "Unstage all", false).tooltip(crate::tip("Unstage every change in this file (git reset)")).on_click(cx.listener(move |this, _, _, cx| this.diff_file_op(i, FileOp::UnstageAll, cx))));
         }
         if matches!(kind, Kind::Unstaged | Kind::Untracked) {
-            bar = bar.child(btn("d-discard", "Discard file", false).on_click(cx.listener(move |this, _, _, cx| {
+            bar = bar.child(btn("d-discard", "Discard file", false).tooltip(crate::tip("Throw away all unstaged changes in this file (deletes it if untracked); asks to confirm")).on_click(cx.listener(move |this, _, _, cx| {
                 if let Some(d) = this.tabs.get_mut(i).and_then(|t| t.diff.as_mut()) { d.confirm = Some(Confirm::Discard); }
                 cx.notify();
             })));
@@ -483,11 +483,11 @@ impl Nib {
                     .child(div().text_sm().text_color(p.fg).child(title))
                     .child(div().text_xs().text_color(p.fg_dim).child(sub))
                     .child(h_flex().gap_2().justify_end()
-                        .child(small_btn("dc-cancel", "Cancel", false, p).px_3().on_click(cx.listener(move |this, _, _, cx| {
+                        .child(small_btn("dc-cancel", "Cancel", false, p).tooltip(crate::tip("Close this dialog and change nothing")).px_3().on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(d) = this.tab_ix(id).and_then(|i| this.tabs.get_mut(i)).and_then(|t| t.diff.as_mut()) { d.confirm = None; }
                             cx.notify();
                         })))
-                        .child(small_btn("dc-ok", ok, true, p).px_3().on_click(cx.listener(move |this, _, _, cx| match c {
+                        .child(small_btn("dc-ok", ok, true, p).tooltip(crate::tip(if matches!(c, Confirm::Reject) { "Remove the selected lines from the working file; cannot be undone" } else { "Discard all unstaged changes in this file; cannot be undone" })).px_3().on_click(cx.listener(move |this, _, _, cx| match c {
                             Confirm::Reject => if let Some(i) = this.tab_ix(id) { this.diff_sel_action(i, Action::Restore, cx) },
                             Confirm::Discard => if let Some(i) = this.tab_ix(id) { this.diff_file_op(i, FileOp::Discard, cx) },
                         })))))

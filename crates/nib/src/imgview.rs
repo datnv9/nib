@@ -215,11 +215,11 @@ impl Nib {
         if let Some(e) = &s.err { return div().p_4().text_sm().text_color(p.fg_dim).child(e.clone()).into_any_element(); }
         let btn = move |id: &'static str, label: &str| small_btn(id, label, false, p).px_2().border_1().border_color(p.border);
         let bar = h_flex().flex_none().gap_2().p_2().items_center().border_b_1().border_color(p.border)
-            .child(btn("iz-out", "\u{2212}").on_click(cx.listener(|this, _, _, cx| this.img_cmd("out", cx))))
-            .child(btn("iz-in", "+").on_click(cx.listener(|this, _, _, cx| this.img_cmd("in", cx))))
-            .child(btn("iz-100", "100%").on_click(cx.listener(|this, _, _, cx| this.img_cmd("100", cx))))
-            .child(small_btn("iz-fit", "Fit", s.scale.is_none(), p).px_2().on_click(cx.listener(|this, _, _, cx| this.img_cmd("fit", cx))))
-            .child(div().text_xs().text_color(p.fg_dim).child(format!("{:.0}%   Ctrl+wheel zoom, drag to pan", s.eff_scale() * 100.0)));
+            .child(btn("iz-out", "\u{2212}").tooltip(crate::tip("Zoom out")).on_click(cx.listener(|this, _, _, cx| this.img_cmd("out", cx))))
+            .child(btn("iz-in", "+").tooltip(crate::tip("Zoom in")).on_click(cx.listener(|this, _, _, cx| this.img_cmd("in", cx))))
+            .child(btn("iz-100", "100%").tooltip(crate::tip("Show the image at its real pixel size (100%) and centre it")).on_click(cx.listener(|this, _, _, cx| this.img_cmd("100", cx))))
+            .child(small_btn("iz-fit", "Fit", s.scale.is_none(), p).px_2().tooltip(crate::tip("Scale the image to fit the window")).on_click(cx.listener(|this, _, _, cx| this.img_cmd("fit", cx))))
+            .child(div().id("iz-label").tooltip(crate::tip("Current zoom level; Ctrl+mouse wheel zooms, dragging pans")).text_xs().text_color(p.fg_dim).child(format!("{:.0}%   Ctrl+wheel zoom, drag to pan", s.eff_scale() * 100.0)));
         let (vw, vh) = s.view_size();
         let measured = vw > 1.0;
         let sc = s.eff_scale();
@@ -251,7 +251,7 @@ impl Nib {
             div().absolute().left(px(x)).top(px(y)).w(px(iw)).h(px(ih)).child(checker)
                 .child(img(path).absolute().size_full().object_fit(ObjectFit::Fill).with_fallback(|| div().text_sm().child("Cannot decode this image").into_any_element()))
         });
-        let vp = div().id("img-vp").relative().flex_1().min_h_0().overflow_hidden().bg(p.editor)
+        let vp = div().id("img-vp").tooltip(crate::tip("Ctrl+mouse wheel to zoom, drag to pan")).relative().flex_1().min_h_0().overflow_hidden().bg(p.editor)
             .child(canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {}).absolute().size_full())
             .children(pic)
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {

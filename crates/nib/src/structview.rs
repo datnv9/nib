@@ -764,7 +764,7 @@ impl Nib {
         let b = inp.text.char_indices().nth(inp.cur).map(|x| x.0).unwrap_or(inp.text.len());
         let caret = || div().w(px(1.)).h(px(14.)).flex_none().bg(p.fg);
         div().id(id).h(px(24.)).w(px(w)).flex_none().px_2().flex().items_center().overflow_hidden().whitespace_nowrap().rounded(px(theme::CTRL)).bg(p.editor)
-            .border_1().border_color(if focused { p.accent } else { p.border }).text_xs().text_color(p.fg).cursor_text()
+            .border_1().border_color(if focused { p.accent } else { p.border }).text_xs().text_color(p.fg).cursor_text().tooltip(crate::tip(match id { "sv-filter" => "Type to show only rows that contain this text in any column; Esc clears", "sv-search" => "Type to highlight keys and values containing this text; use the arrows to jump between matches", _ => "Text input" }))
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| { this.find_active = false; this.tree_focus = false; if let Some(sv) = this.sv_mut(fid) { sv.focus = which; } cx.stop_propagation(); cx.notify(); }))
             .child(if inp.text.is_empty() && !focused { div().text_color(p.fg_dim).child(ph.to_string()).into_any_element() }
                    else { h_flex().child(inp.text[..b].to_string()).children(focused.then(caret)).child(inp.text[b..].to_string()).into_any_element() })
@@ -779,9 +779,9 @@ impl Nib {
         let btn = move |bid: &'static str, label: &str, on: bool| small_btn(bid, label, on, p).px_2().border_1().border_color(p.border);
         let mut bar = h_flex().flex_none().flex_wrap().gap_2().px_2().py(px(4.)).items_center().border_b_1().border_color(p.border)
             .child(h_flex().p(px(2.)).gap(px(2.)).rounded(px(theme::CTRL)).bg(p.editor).border_1().border_color(p.border)
-                .child(seg("sv-src", "Source", m == PMode::Source).on_click(cx.listener(move |this, _, _, cx| this.sv_set_mode(id, PMode::Source, cx))))
-                .child(seg("sv-prev", "Preview", m == PMode::Preview).on_click(cx.listener(move |this, _, _, cx| this.sv_set_mode(id, PMode::Preview, cx))))
-                .child(seg("sv-split", "Split", m == PMode::Split).on_click(cx.listener(move |this, _, _, cx| this.sv_set_mode(id, PMode::Split, cx)))));
+                .child(seg("sv-src", "Source", m == PMode::Source).tooltip(crate::tip("Show only the file text")).on_click(cx.listener(move |this, _, _, cx| this.sv_set_mode(id, PMode::Source, cx))))
+                .child(seg("sv-prev", "Preview", m == PMode::Preview).tooltip(crate::tip("Show only the parsed table or tree")).on_click(cx.listener(move |this, _, _, cx| this.sv_set_mode(id, PMode::Preview, cx))))
+                .child(seg("sv-split", "Split", m == PMode::Split).tooltip(crate::tip("Show the file text and the parsed view side by side")).on_click(cx.listener(move |this, _, _, cx| this.sv_set_mode(id, PMode::Split, cx)))));
         if m == PMode::Source { return bar; }
         match (&sv.body, k) {
             (Body::Table(ts), _) => {
@@ -789,26 +789,26 @@ impl Nib {
                 let cur = sv.delim.or(auto_d);
                 let dl = |bid: &'static str, label: &str, d: Option<u8>| {
                     let on = cur == d && (d.is_some() || sv.delim.is_none() && auto_d.is_none());
-                    btn(bid, label, on).on_click(cx.listener(move |this, _, _, cx| { if let Some(s) = this.sv_mut(id) { s.delim = d; } this.sv_reparse(id, cx); }))
+                    btn(bid, label, on).tooltip(crate::tip(match d { None => "Detect the delimiter automatically from the file".to_string(), Some(c) => format!("Split columns on the {} character", delim_name(c)) })).on_click(cx.listener(move |this, _, _, cx| { if let Some(s) = this.sv_mut(id) { s.delim = d; } this.sv_reparse(id, cx); }))
                 };
                 let hdr = ts.t.headers.is_some();
                 bar = bar.child(h_flex().gap_1().items_center().child(div().text_xs().text_color(p.fg_dim).child("Delimiter"))
                     .child(dl("sv-d-auto", "Auto", None)).child(dl("sv-d-c", ",", Some(b','))).child(dl("sv-d-s", ";", Some(b';'))).child(dl("sv-d-t", "Tab", Some(b'\t'))).child(dl("sv-d-p", "|", Some(b'|'))))
-                    .child(btn("sv-hdr", "First row is header", hdr).on_click(cx.listener(move |this, _, _, cx| this.sv_toggle_header(id, cx))))
+                    .child(btn("sv-hdr", "First row is header", hdr).tooltip(crate::tip("Use the first row as column names instead of data; click to switch")).on_click(cx.listener(move |this, _, _, cx| this.sv_toggle_header(id, cx))))
                     .child(self.sv_input("sv-filter", &sv.filter, "Filter rows...", sv.focus == Focus::Filter, 190., p, id, Focus::Filter, cx));
             }
             (Body::Tree(_), _) => {
                 let n = sv.matches.len();
                 bar = bar.child(h_flex().gap_1().items_center()
-                    .child(btn("sv-ea", "Expand all", false).on_click(cx.listener(move |this, _, _, cx| this.sv_expand(id, None, cx))))
-                    .child(btn("sv-ca", "Collapse all", false).on_click(cx.listener(move |this, _, _, cx| this.sv_expand(id, Some(1), cx))))
-                    .child(btn("sv-l2", "Level 2", false).on_click(cx.listener(move |this, _, _, cx| this.sv_expand(id, Some(2), cx))))
-                    .child(btn("sv-l3", "Level 3", false).on_click(cx.listener(move |this, _, _, cx| this.sv_expand(id, Some(3), cx)))))
+                    .child(btn("sv-ea", "Expand all", false).tooltip(crate::tip("Open every node of the tree")).on_click(cx.listener(move |this, _, _, cx| this.sv_expand(id, None, cx))))
+                    .child(btn("sv-ca", "Collapse all", false).tooltip(crate::tip("Close every node, keeping only the top level")).on_click(cx.listener(move |this, _, _, cx| this.sv_expand(id, Some(1), cx))))
+                    .child(btn("sv-l2", "Level 2", false).tooltip(crate::tip("Expand the tree down to depth 2")).on_click(cx.listener(move |this, _, _, cx| this.sv_expand(id, Some(2), cx))))
+                    .child(btn("sv-l3", "Level 3", false).tooltip(crate::tip("Expand the tree down to depth 3")).on_click(cx.listener(move |this, _, _, cx| this.sv_expand(id, Some(3), cx)))))
                     .child(h_flex().gap_1().items_center()
                         .child(self.sv_input("sv-search", &sv.search, "Search keys and values...", sv.focus == Focus::Search, 210., p, id, Focus::Search, cx))
-                        .child(div().min_w(px(44.)).text_xs().text_color(p.fg_dim).child(if sv.search.text.is_empty() { String::new() } else if n == 0 { "no match".into() } else { format!("{}/{}", sv.cur + 1, n) }))
-                        .child(btn("sv-sprev", "\u{25B2}", false).on_click(cx.listener(move |this, _, _, cx| this.sv_step(id, false, cx))))
-                        .child(btn("sv-snext", "\u{25BC}", false).on_click(cx.listener(move |this, _, _, cx| this.sv_step(id, true, cx)))));
+                        .child(div().id("sv-count").tooltip(crate::tip("Current match / total matches of the search")).min_w(px(44.)).text_xs().text_color(p.fg_dim).child(if sv.search.text.is_empty() { String::new() } else if n == 0 { "no match".into() } else { format!("{}/{}", sv.cur + 1, n) }))
+                        .child(btn("sv-sprev", "\u{25B2}", false).tooltip(crate::tip("Jump to the previous search match")).on_click(cx.listener(move |this, _, _, cx| this.sv_step(id, false, cx))))
+                        .child(btn("sv-snext", "\u{25BC}", false).tooltip(crate::tip("Jump to the next search match")).on_click(cx.listener(move |this, _, _, cx| this.sv_step(id, true, cx)))));
             }
             _ => {}
         }
@@ -844,9 +844,9 @@ impl Nib {
                     let w = ts.widths[c];
                     div().id(("svh", c)).relative().w(px(w)).h_full().flex_none().px_2().flex().items_center().text_xs().font_weight(FontWeight::BOLD)
                         .border_r_1().border_color(p.border).overflow_hidden().whitespace_nowrap().text_color(if ts.t.headers.is_some() { p.fg } else { p.fg_dim })
-                        .cursor_pointer().hover(|d| d.bg(p.hover)).on_click(cx.listener(move |this, _, _, cx| this.sv_sort(id, c, cx)))
+                        .cursor_pointer().hover(|d| d.bg(p.hover)).tooltip(crate::tip(format!("{name} - click to sort by this column; click again to reverse, once more to clear"))).on_click(cx.listener(move |this, _, _, cx| this.sv_sort(id, c, cx)))
                         .child(format!("{name}{arrow}"))
-                        .child(div().id(("svhr", c)).absolute().top_0().bottom_0().right(px(-2.)).w(px(6.)).cursor_col_resize()
+                        .child(div().id(("svhr", c)).absolute().top_0().bottom_0().right(px(-2.)).w(px(6.)).cursor_col_resize().tooltip(crate::tip("Drag to resize this column"))
                             .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                                 if let Some(Body::Table(ts)) = this.sv_mut(id).map(|s| &mut s.body) { let w0 = ts.widths.get(c).copied().unwrap_or(100.); if let Some(sv) = this.sv_mut(id) { sv.drag = Some((c, f32::from(ev.position.x), w0)); } }
                                 cx.stop_propagation(); cx.notify();
@@ -871,7 +871,7 @@ impl Nib {
                         let cell = row.get(c).map(|s| s.as_str()).unwrap_or("");
                         div().id(("svc", (pos % 4096) * 16384 + c)).w(px(ts.widths[c])).h_full().flex_none().px_2().flex().items_center().text_xs().whitespace_nowrap().overflow_hidden()
                             .border_r_1().border_color(p.border.opacity(0.5)).text_color(p.fg).when(sel, |d| d.bg(p.selection))
-                            .on_click(cx.listener(move |this, _, _, cx| this.sv_pick(id, r, c, cx)))
+                            .when(cell.chars().count() > 20, |d| d.tooltip(crate::tip(cell.to_string()))).on_click(cx.listener(move |this, _, _, cx| this.sv_pick(id, r, c, cx)))
                             .child(cell_line(cell))
                     })))
             }).collect::<Vec<_>>()
@@ -887,7 +887,7 @@ impl Nib {
         v_flex().flex_1().min_w_0().min_h_0().bg(p.editor)
             .child(div().relative().flex_1().min_h_0().min_w_0().child(grid).child(Scrollbar::vertical(&ts.vs)))
             .child(h_flex().flex_none().h(px(22.)).px_2().gap_3().items_center().border_t_1().border_color(p.border).text_xs().text_color(p.fg_dim)
-                .child(status).children(sel_note).children(note))
+                .child(div().id("sv-status").tooltip(crate::tip("Number of rows and columns, the delimiter and how the header row is read")).child(status)).children(sel_note).children(note))
             .into_any_element()
     }
 
@@ -904,7 +904,7 @@ impl Nib {
                     VRow::More(c, rem) => {
                         let depth = tr.a.nodes[c as usize].depth as usize + 1;
                         Some(h_flex().id(("svm", ix)).h(px(TREE_H)).w_full().flex_none().pl(px(8. + depth as f32 * 16. + 16.)).items_center().text_xs().text_color(p.info).cursor_pointer().hover(|d| d.bg(p.hover))
-                            .on_click(cx.listener(move |this, _, _, cx| this.sv_show_more(id, c, cx)))
+                            .tooltip(crate::tip("Show the remaining items of this array or object")).on_click(cx.listener(move |this, _, _, cx| this.sv_show_more(id, c, cx)))
                             .child(format!("Show {} more", sqlview::group(rem as u64))).into_any_element())
                     }
                     VRow::Node(i) => {
@@ -925,12 +925,12 @@ impl Nib {
                             .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| { this.sv_menu_open(id, ev.position, i, cx); cx.stop_propagation(); }))
                             .children(guides)
                             .child(div().id(("svch", ix)).w(px(16.)).h_full().flex_none().flex().items_center().justify_center().text_color(p.fg_dim).text_size(px(11.))
-                                .when(exp, |d| d.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| { this.sv_toggle(id, i); cx.stop_propagation(); cx.notify(); })))
+                                .when(exp, |d| d.cursor_pointer().tooltip(crate::tip(if open { "Collapse this node" } else { "Expand this node" })).on_click(cx.listener(move |this, _, _, cx| { this.sv_toggle(id, i); cx.stop_propagation(); cx.notify(); })))
                                 .child(if exp { if open { "\u{25BE}" } else { "\u{25B8}" } } else { "" }))
-                            .child(div().flex_none().max_w(px(260.)).truncate().text_color(if in_arr { p.fg_dim } else { p.variable }).child(tr.a.label(i)))
+                            .child(div().id(("svl", ix)).tooltip(crate::tip(tr.a.label(i))).flex_none().max_w(px(260.)).truncate().text_color(if in_arr { p.fg_dim } else { p.variable }).child(tr.a.label(i)))
                             .child(div().flex_none().text_color(p.fg_dim).child(": "))
-                            .child(div().flex_1().min_w_0().truncate().text_color(vc).when(!mono, |d| d.font_family(theme::ui_font())).child(vtext))
-                            .child(div().flex_none().mx_2().px(px(5.)).rounded(px(3.)).bg(p.hover).text_size(px(10.)).text_color(p.fg_dim).child(type_badge(n.kind)));
+                            .child(div().id(("svv", ix)).when(vtext.chars().count() > 40, |d| d.tooltip(crate::tip(vtext.clone()))).flex_1().min_w_0().truncate().text_color(vc).when(!mono, |d| d.font_family(theme::ui_font())).child(vtext))
+                            .child(div().id(("svb", ix)).tooltip(crate::tip(match n.kind { Kind::Null => "Value type: null", Kind::Bool => "Value type: boolean", Kind::Num => "Value type: number", Kind::Str => "Value type: string", Kind::Array => "Value type: array (list)", Kind::Object => "Value type: object (key/value map)" })).flex_none().mx_2().px(px(5.)).rounded(px(3.)).bg(p.hover).text_size(px(10.)).text_color(p.fg_dim).child(type_badge(n.kind)));
                         if let Some(f) = full { el = el.tooltip(move |_, cx| cx.new(|_| Tip(f.clone().into())).into()); }
                         Some(el.into_any_element())
                     }
@@ -942,8 +942,8 @@ impl Nib {
             let (line, col) = (e.line, e.col);
             let text = if line > 0 { format!("Parse error at line {line}:{col}: {}", e.msg) } else { e.msg.clone() };
             h_flex().flex_none().gap_2().px_3().py(px(5.)).items_center().bg(p.error.opacity(0.14)).border_b_1().border_color(p.error.opacity(0.5)).text_xs().text_color(p.error)
-                .child(div().flex_1().min_w_0().truncate().child(text))
-                .children((line > 0).then(|| small_btn("sv-goto", "Go to line", false, p).px_2().border_1().border_color(p.border).text_color(p.fg).on_click(cx.listener(move |this, _, _, cx| this.sv_goto_source(id, line, col, cx)))))
+                .child(div().id("sv-err").tooltip(crate::tip(text.clone())).flex_1().min_w_0().truncate().child(text))
+                .children((line > 0).then(|| small_btn("sv-goto", "Go to line", false, p).tooltip(crate::tip("Show the parse error position in the source text")).px_2().border_1().border_color(p.border).text_color(p.fg).on_click(cx.listener(move |this, _, _, cx| this.sv_goto_source(id, line, col, cx)))))
         });
         let mut status = format!("{} nodes", sqlview::group(a.nodes.len() as u64));
         if let Some(k) = k { status = format!("{}, {status}", kind_label(k)); }
@@ -951,7 +951,7 @@ impl Nib {
         let body: AnyElement = if a.nodes.len() <= 1 && a.error.is_some() { div().flex_1().into_any_element() } else { div().relative().flex_1().min_h_0().min_w_0().child(list).child(Scrollbar::vertical(&tr.vs)).into_any_element() };
         v_flex().flex_1().min_w_0().min_h_0().bg(p.editor).children(banner).child(body)
             .child(h_flex().flex_none().h(px(22.)).px_2().gap_3().items_center().border_t_1().border_color(p.border).text_xs().text_color(p.fg_dim)
-                .child(status).children(tr.sel.map(|s| div().flex_1().min_w_0().truncate().child(format!("path: {}", if a.nodes[s as usize].path.is_empty() { "(root)" } else { &a.nodes[s as usize].path })))).children(note))
+                .child(div().id("sv-tstatus").tooltip(crate::tip("Document type and number of nodes in the tree")).child(status)).children(tr.sel.map(|s| div().id("sv-path").tooltip(crate::tip("Path of the selected node; right-click a row to copy it")).flex_1().min_w_0().truncate().child(format!("path: {}", if a.nodes[s as usize].path.is_empty() { "(root)" } else { &a.nodes[s as usize].path })))).children(note))
             .into_any_element()
     }
 
@@ -975,7 +975,7 @@ impl Nib {
             .children(items.into_iter().enumerate().map(|(k, (label, act))| {
                 h_flex().id(("svmn", k)).h(px(28.)).px_2().items_center().rounded(px(theme::CTRL)).cursor_pointer()
                     .hover(|d| d.bg(p.hover)).active(|d| d.bg(p.border))
-                    .on_click(cx.listener(move |this, _, _, cx| this.sv_menu_act(id, act, cx)))
+                    .tooltip(crate::tip(match act { "path" => "Copy the path of this node as a JSON pointer", "value" => "Copy this node's value as text", "json" => "Copy this node as formatted JSON", "expand" => "Open this node and everything below it", _ => "Close this node and everything below it" })).on_click(cx.listener(move |this, _, _, cx| this.sv_menu_act(id, act, cx)))
                     .child(label)
             })))
     }

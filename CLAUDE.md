@@ -18,3 +18,7 @@ Nib has two front ends over the same data: the GPUI desktop app (`crates/nib`) a
 
 ## Showing the user something
 Use the CLI, not long pastes: `nib help agents` prints the recipes (`nib changes --tailscale --json` for a phone review). Details: docs/agents.md, docs/web-remote.md.
+
+## Text input and tooltips
+- Typed text comes only through the window input handler (`ime.rs`: WM_CHAR, Unikey/EVKey VK_PACKET letters, IME). The root `on_key_down` skips plain printable keys (`Nib::char_comes_as_text`) and `ime.rs` feeds them back through `Nib::key` one character at a time. Do not add another `on_key_down` listener that inserts `key_char` (route keys through `Nib::key`), or every letter is typed twice; a field that ignores the input handler loses Vietnamese letters.
+- Every control has a tooltip: desktop `.tooltip(tip("..."))` (`main.rs`, needs an `.id(..)`; helpers `menu_tip`, `status_tip`); web `title` set by `autoTitle()` from the `TIPS` map in `app.js`. A new control gets one too, with the same wording on both front ends.

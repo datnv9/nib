@@ -424,9 +424,9 @@ impl Nib {
         div().bg(p.panel).border_t_1().border_color(if focused { p.accent.opacity(0.6) } else { p.border }).overflow_hidden()
             .h(px(self.term_h)).flex_none().flex().flex_col()
             .child(h_flex().h(px(HEAD)).flex_none().px_3().items_center().justify_between().text_xs().text_color(p.fg_dim)
-                .child(h_flex().gap_2().child("TERMINAL").child(div().text_color(p.fg_dim.opacity(0.7)).child(name)))
+                .child(h_flex().gap_2().child("TERMINAL").child(div().id("term-shell").tooltip(crate::tip("The shell program running in this terminal")).text_color(p.fg_dim.opacity(0.7)).child(name)))
                 .child(div().id("term-x").w(px(18.)).h(px(18.)).flex().items_center().justify_center().rounded(px(4.)).cursor_pointer().hover(|d| d.bg(p.hover))
-                    .on_click(cx.listener(|this, _, _, cx| { this.term_close(cx); cx.stop_propagation(); })).child("×")))
+                    .tooltip(crate::tip("Close the terminal panel and end its shell (Ctrl+` hides it too)")).on_click(cx.listener(|this, _, _, cx| { this.term_close(cx); cx.stop_propagation(); })).child("×")))
             .child(div().id("term-body").relative().flex_1().min_h_0().px(px(PADX)).py(px(PADY)).font_family(theme::mono_font()).text_size(px(FONT)).line_height(px(LH)).text_color(p.fg)
                 .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                     this.term_focus = true; this.find_active = false;

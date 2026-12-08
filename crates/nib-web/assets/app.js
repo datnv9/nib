@@ -43,6 +43,123 @@
     for (const k in o) { const v = o[k]; if (v !== undefined && v !== null && v !== '' && v !== false) u.set(k, v === true ? '1' : String(v)); }
     const s = u.toString(); return s ? '?' + s : '';
   }
+  // ---------- tooltips ----------
+  // Every control gets a title: an explicit description (same wording as the desktop tips) when known,
+  // else its aria-label, visible text or placeholder (so truncated labels show in full). Never overrides a title set by hand.
+  const TIPS = {
+    'enable editing': 'Arm write mode: asks for the one-time code shown by the desktop app, then stage, discard, edit and resolve become available',
+    'disarm': 'Turn write mode off again; the page becomes read-only',
+    'arm': 'Check the arm code and enable write mode',
+    'cancel': 'Close this dialog and change nothing',
+    'retry': 'Load the page again',
+    'changes': 'Changed files in this folder (git status) with their diffs',
+    'history': 'Commit history (git log)',
+    'search': 'Search text in every file of the open folder',
+    'compare files': 'Compare two files side by side',
+    'compare…': 'Compare this file with another file',
+    'diff': 'Show the uncommitted changes of this file',
+    'edit': 'Edit this file in the browser (needs write mode)',
+    'save': 'Save the file to disk',
+    'go': 'Jump to the line number typed in the box',
+    'preview': 'Show only the rendered preview',
+    'source': 'Show only the file text',
+    'wrap': 'Wrap long lines instead of scrolling sideways',
+    'wrap lines': 'Wrap long lines instead of scrolling sideways',
+    'side by side': 'Show old and new text side by side',
+    'copy value': 'Copy the value to the clipboard',
+    'copy pointer': 'Copy the JSON pointer of this node to the clipboard',
+    'copy as json': 'Copy this node as JSON to the clipboard',
+    'copy json (loaded part only)': 'Copy the loaded part of this node as JSON to the clipboard',
+    'expand all': 'Open every node',
+    'collapse all': 'Close every node, keeping only the top level',
+    'fit': 'Scale the image to fit the window',
+    '100%': 'Show the image at its real pixel size (100%)',
+    'show source': 'Show the Mermaid source text',
+    'copy source': 'Copy the Mermaid source text to the clipboard',
+    'run scripts': 'Allow scripts in this HTML preview to run',
+    'simplified view': 'Show a simplified, script-free rendering of this HTML file',
+    'previous': 'Show the previous page of rows',
+    'next': 'Show the next page of rows',
+    'run query': 'Run the query in the box (read-only; Ctrl+Enter)',
+    'stage': 'Stage every change in this file (git add)',
+    'unstage': 'Unstage every change in this file (git reset)',
+    'stage hunk': 'Stage only this hunk (git add)',
+    'unstage hunk': 'Move only this hunk back out of the staged changes',
+    'discard': 'Discard the changes in this file; asks to confirm, cannot be undone',
+    'discard hunk': 'Remove this hunk from the working file; asks to confirm, cannot be undone',
+    'commit': 'Commit the staged files with the message above',
+    'open file': 'Open this file',
+    'show in files': 'Show this file in the file browser',
+    'full file': 'Show the whole file with the changes marked',
+    'show full diff': 'Show the whole file with the changes marked',
+    'ours': 'Resolve this conflict with our side (the current branch)',
+    'theirs': 'Resolve this conflict with their side (the incoming branch)',
+    'both': 'Keep both sides of this conflict',
+    'base': 'Use the common ancestor text for this conflict',
+    'all ours': 'Resolve every conflict with our side (the current branch)',
+    'all theirs': 'Resolve every conflict with their side (the incoming branch)',
+    'next unresolved': 'Scroll to the next conflict that still needs a choice',
+    'save & mark resolved': 'Write the result to the file and git add it; every conflict must be resolved first',
+    '← previous file': 'Go to the previous changed file',
+    'next file →': 'Go to the next changed file',
+    'load more': 'Load the next page of commits',
+    'regex': 'Use a regular expression',
+    'match case': 'Match case',
+    'whole word': 'Match whole words only',
+    'compare': 'Compare the two files',
+    'a−': 'Smaller font', 'a+': 'Larger font', '−': 'Zoom out', '+': 'Zoom in', '↑': 'Previous match', '↓': 'Next match',
+    'home': 'Go to the start page', 'folder root': 'Choose which folder root to browse',
+    'filter files': 'Type to filter the entries of this folder by name', 'jump to line': 'Type a line number, then press Go',
+    'file contents': 'File text', 'commit message': 'Commit message for the staged files',
+    'sql query': 'Type a read-only SQL query, e.g. SELECT * FROM table_name LIMIT 100; Ctrl+Enter runs it',
+    'include glob': 'Glob patterns, comma-separated, to limit the search: *.rs, src/**',
+    'exclude glob': 'Glob patterns, comma-separated, to skip in the search: target/**, *.min.js',
+    'search text': 'Text to search for in every file of the open folder. Press Enter to run the search',
+    'search keys and values': 'Find nodes whose key or value contains this text', 'expand to level': 'Open the tree down to the chosen depth',
+    'filter column': 'Limit the row filter to one column', 'filter loaded rows': 'Show only loaded rows containing this text',
+    'jump to file': 'Scroll to the chosen changed file', 'context lines': 'How many unchanged lines to show around each change',
+    'back': 'Go up one level', 'close': 'Close this panel', 'sort': 'Click to sort by this column',
+  };
+  const TIP_PREFIX = [
+    ['filter this folder', 'Type to filter the entries of this folder by name'],
+    ['load earlier lines', 'Load the lines before the ones shown'],
+    ['load more (', 'Load the next lines of this file'],
+    ['show in source at line', 'Switch to the source text at the line of the parse error'],
+    ['copy link to line', 'Copy a link to this line'],
+    ['mark ', 'Mark this file as viewed (this browser session only)'],
+    ['expand ', 'Open this node'], ['collapse ', 'Close this node'],
+    ['details for ', 'Show the details of this node'],
+    ['changes:', 'Changed files in this folder (git status) with their diffs'],
+    ['history:', 'Commit history (git log)'],
+  ];
+  function autoTitle(e) {
+    if (e.nodeType !== 1) return;
+    const sel = 'button,a,input,select,textarea,summary,label,[role=button]';
+    const list = e.matches(sel) ? [e, ...e.querySelectorAll(sel)] : e.querySelectorAll(sel);
+    for (const x of list) {
+      if (x.title && x.dataset.at !== '1') continue;
+      const al = (x.getAttribute('aria-label') || '').trim();
+      const tx = /^(INPUT|SELECT|TEXTAREA)$/.test(x.tagName) ? '' : (x.innerText || x.textContent || '').trim().replace(/\s*\n\s*/g, ' · ').replace(/\s+/g, ' ');
+      const key = (tx || al || x.getAttribute('placeholder') || '').toLowerCase();
+      let t = TIPS[key] || TIPS[al.toLowerCase()];
+      if (!t) for (const [p, v] of TIP_PREFIX) if (key.startsWith(p) || al.toLowerCase().startsWith(p)) { t = v; break; }
+      if (!t) t = al || tx || x.getAttribute('placeholder') || '';
+      if (!t) continue;
+      if (x.title !== t) x.title = t;
+      x.dataset.at = '1';
+    }
+  }
+  function startTitles() {
+    // Only the nodes that were added (or whose aria-label changed) are scanned, so big diffs stay fast.
+    let pending = new Set(), q = false;
+    const run = () => { q = false; const todo = pending; pending = new Set(); for (const n of todo) if (n.isConnected) autoTitle(n); };
+    new MutationObserver(recs => {
+      for (const r of recs) { if (r.type === 'attributes') pending.add(r.target); else for (const n of r.addedNodes) if (n.nodeType === 1) pending.add(n); }
+      if (!q && pending.size) { q = true; requestAnimationFrame(run); }
+    }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-label'] });
+    autoTitle(document.body);
+  }
+  startTitles();
   const HR = {
     home: () => '#/',
     tree: (r, p, o) => '#/tree/' + r + (p ? '/' + encPath(p) : '') + qs(o || {}),

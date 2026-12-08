@@ -168,12 +168,12 @@ impl Nib {
                 let it2 = it.clone();
                 h_flex().id(("qs", i)).h(px(row_h)).flex_none().px_2().gap_2().items_center().rounded(px(theme::CTRL)).cursor_pointer()
                     .when(i == sel, |d| d.bg(p.selection.opacity(0.6))).when(i != sel, |d| d.hover(|d| d.bg(p.hover)))
-                    .on_click(cx.listener(move |this, _, _, cx| this.qs_pick(it2.clone(), cx)))
+                    .tooltip(crate::tip(if on_tab { format!("{} - already open; click to switch to it", path.display()) } else if matches!(it, QItem::Tab(_)) { format!("{} - open tab; click to switch to it", path.display()) } else { format!("{} - click to open it", path.display()) })).on_click(cx.listener(move |this, _, _, cx| this.qs_pick(it2.clone(), cx)))
                     .child(icon_img(ic).w(px(14.)).h(px(14.)))
                     .child(div().flex_none().max_w(px(260.)).truncate().text_color(p.fg).child(name))
                     .child(div().flex_1().min_w_0().truncate().text_xs().text_color(p.fg_dim).child(dir))
-                    .when(dirty, |d| d.child(div().flex_none().text_color(p.fg).child("●")))
-                    .when(on_tab && !dirty, |d| d.child(div().flex_none().text_xs().text_color(p.fg_dim).child("open")))
+                    .when(dirty, |d| d.child(div().id(("qsd", i)).tooltip(crate::tip("This tab has unsaved changes")).flex_none().text_color(p.fg).child("●")))
+                    .when(on_tab && !dirty, |d| d.child(div().id(("qso", i)).tooltip(crate::tip("This is the tab you are looking at now")).flex_none().text_xs().text_color(p.fg_dim).child("open")))
             }));
         let hint = if items.is_empty() { if loading { "Indexing project files…" } else { "No matches" } } else if qs.inp.text.trim().is_empty() || n_tabs == items.len() { "" } else { "Project files below open tabs" };
         Some(div().id("qs").absolute().top(px(40.)).left(px(left)).occlude().w(px(w)).p_1().gap_1().rounded(px(RADIUS)).bg(bg).shadow_lg()

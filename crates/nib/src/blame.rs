@@ -367,16 +367,16 @@ impl Nib {
             .on_hover(cx.listener(|n, on: &bool, _, cx| { n.bcard_hover = *on; if *on { n.bclose_seq += 1; } else { n.blame_close_later(cx); } }));
         el = if flip { el.bottom(px(h - card.y + 6.0)) } else { el.top(px(card.y + LINE_H * 0.5 + 6.0)) };
         el = el.child(h_flex().gap_3().items_center()
-            .child(div().w(px(36.)).h(px(36.)).flex_none().rounded_full().bg(avatar_color(&who)).flex().items_center().justify_center().text_color(rgb(0xffffff)).font_weight(FontWeight::SEMIBOLD).child(initial(&who)))
-            .child(v_flex().min_w_0().child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(who)).child(div().text_xs().text_color(p.fg_dim).child(when))))
+            .child(div().id("bc-avatar").tooltip(crate::tip(format!("Author: {who}"))).w(px(36.)).h(px(36.)).flex_none().rounded_full().bg(avatar_color(&who)).flex().items_center().justify_center().text_color(rgb(0xffffff)).font_weight(FontWeight::SEMIBOLD).child(initial(&who)))
+            .child(v_flex().min_w_0().child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(who)).child(div().id("bc-when").tooltip(crate::tip("When this line was last changed")).text_xs().text_color(p.fg_dim).child(when))))
             .child(div().h(px(1.)).w_full().bg(p.border))
             .child(v_flex().max_h(px(170.)).overflow_hidden().children(msg.lines().take(14).map(|l| div().min_h(px(9.)).child(l.to_string())).collect::<Vec<_>>()));
         if !c.uncommitted {
             let (h1, f1) = (c.hash.clone(), c.file.clone());
-            el = el.child(h_flex().gap_2().items_center().child(div().flex_1().min_w_0().truncate().font_family(theme::mono_font()).text_size(px(11.)).text_color(p.fg_dim).child(c.hash.clone())))
+            el = el.child(h_flex().gap_2().items_center().child(div().id("bc-hash").tooltip(crate::tip("Full commit hash")).flex_1().min_w_0().truncate().font_family(theme::mono_font()).text_size(px(11.)).text_color(p.fg_dim).child(c.hash.clone())))
                 .child(h_flex().gap_2()
-                    .child(btn("bc-show", "Show commit", true).on_click(cx.listener(move |n, _, _, cx| n.show_commit(&h1, &f1, cx))))
-                    .child(btn("bc-copy", if card.copied { "Copied" } else { "Copy hash" }, false).on_click(cx.listener(|n, _, _, cx| n.copy_hash(cx)))));
+                    .child(btn("bc-show", "Show commit", true).tooltip(crate::tip("Open this commit's changes to the file in a diff tab")).on_click(cx.listener(move |n, _, _, cx| n.show_commit(&h1, &f1, cx))))
+                    .child(btn("bc-copy", if card.copied { "Copied" } else { "Copy hash" }, false).tooltip(crate::tip("Copy the full commit hash to the clipboard")).on_click(cx.listener(|n, _, _, cx| n.copy_hash(cx)))));
         }
         Some(el)
     }

@@ -363,7 +363,7 @@ impl Nib {
             .children(items.into_iter().enumerate().map(|(k, (label, act))| {
                 h_flex().id(("tmn", k)).h(px(28.)).px_2().items_center().rounded(px(theme::CTRL)).cursor_pointer()
                     .hover(|d| d.bg(p.hover)).active(|d| d.bg(p.border))
-                    .on_click(cx.listener(move |this, _, _, cx| this.tab_menu_act(id, act, cx)))
+                    .tooltip(crate::tip(match act { TMAct::Split => "Show this tab in a second pane on the right", TMAct::MoveSide => "Move this tab to the neighbouring pane", TMAct::Close => "Close this tab; asks first if it has unsaved changes" })).on_click(cx.listener(move |this, _, _, cx| this.tab_menu_act(id, act, cx)))
                     .child(label)
             })))
     }
@@ -404,11 +404,11 @@ impl Nib {
                     .child(h_flex().h(px(24.)).w_full().flex_none().pl_2().pr_1().gap_1().items_center().border_b_1().border_color(p.border).text_xs()
                         .text_color(if focused { p.fg } else { p.fg_dim })
                         .children(tab.map(|t| crate::icon_img(crate::fileicons::file_id(&name_of(&t.path))).w(px(13.)).h(px(13.))))
-                        .child(div().flex_1().min_w_0().truncate().child(tab.map(|t| t.name.clone()).unwrap_or_else(|| "(empty)".into())))
-                        .children(dirty.then(|| div().child("\u{25CF}")))
+                        .child(div().id(("ptitle", gi)).tooltip(crate::tip(tab.map(|t| if t.path.as_os_str().is_empty() { t.name.to_string() } else { t.path.display().to_string() }).unwrap_or_else(|| "Empty pane".to_string()))).flex_1().min_w_0().truncate().child(tab.map(|t| t.name.clone()).unwrap_or_else(|| "(empty)".into())))
+                        .children(dirty.then(|| div().id(("pdirty", gi)).tooltip(crate::tip("This file has unsaved changes")).child("\u{25CF}")))
                         .child(div().id(("pclose", gi)).w(px(18.)).h(px(18.)).flex_none().flex().items_center().justify_center().rounded(px(4.)).cursor_pointer()
                             .hover(|d| d.bg(p.border).text_color(p.fg))
-                            .on_click(cx.listener(move |this, _, _, cx| { this.panes.focus_group(gi); this.join_focused(cx); cx.stop_propagation(); }))
+                            .tooltip(crate::tip("Close this pane and merge it into its neighbour; the tabs stay open")).on_click(cx.listener(move |this, _, _, cx| { this.panes.focus_group(gi); this.join_focused(cx); cx.stop_propagation(); }))
                             .child("\u{00D7}")));
             }
             pane = pane.child(body);
@@ -419,7 +419,7 @@ impl Nib {
                     pane = pane.child(div().absolute().top(px(14.)).right(px(24.)).w(px(280.)).p_3().rounded(px(RADIUS)).bg(p.panel).border_1().border_color(p.border)
                         .flex().flex_col().gap_2()
                         .child(div().text_xs().text_color(p.fg_dim).child(format!("Go to line (1 - {total}). Enter go, Esc cancel")))
-                        .child(div().h(px(28.)).px_2().flex().items_center().rounded(px(theme::CTRL)).bg(p.editor).border_1().border_color(p.accent)
+                        .child(div().id("goto-in").tooltip(crate::tip("Type a line number, Enter jumps to it, Esc cancels")).h(px(28.)).px_2().flex().items_center().rounded(px(theme::CTRL)).bg(p.editor).border_1().border_color(p.accent)
                             .font_family(theme::mono_font()).text_sm().child(format!("{buf}|"))));
                 }
             }
@@ -430,7 +430,7 @@ impl Nib {
         let mut cum = 0.0f32;
         for i in 0..n.saturating_sub(1) {
             cum += self.panes.groups[i].w;
-            row = row.child(div().id(("pdiv", i)).absolute().top_0().bottom_0().left(relative(cum)).ml(px(-2.)).w(px(5.)).cursor_col_resize()
+            row = row.child(div().id(("pdiv", i)).absolute().top_0().bottom_0().left(relative(cum)).ml(px(-2.)).w(px(5.)).cursor_col_resize().tooltip(crate::tip("Drag to resize the panes"))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| { this.pui.drag = Some(i); cx.stop_propagation(); cx.notify(); })));
         }
         row

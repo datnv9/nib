@@ -392,7 +392,7 @@ impl Nib {
             let arrow = match &sorted { Some((n, asc)) if n == name => if *asc { " \u{25B2}" } else { " \u{25BC}" }, _ => "" };
             div().id((if g == Gid::Main { "sqlmh" } else { "sqlqh" }, c)).w(px(widths.get(c).copied().unwrap_or(100.))).h_full().flex_none().px_2().flex().items_center().text_xs().font_weight(FontWeight::BOLD)
                 .border_r_1().border_color(p.border).overflow_hidden().whitespace_nowrap().text_color(p.fg)
-                .when(g == Gid::Main, |d| d.cursor_pointer().hover(|d| d.bg(p.hover)).on_click(cx.listener(move |this, _, _, cx| this.sql_sort(id, c, cx))))
+                .tooltip(crate::tip(if g == Gid::Main { format!("{name} - click to sort by this column; click again to reverse, once more to clear") } else { name.clone() })).when(g == Gid::Main, |d| d.cursor_pointer().hover(|d| d.bg(p.hover)).on_click(cx.listener(move |this, _, _, cx| this.sql_sort(id, c, cx))))
                 .child(format!("{name}{arrow}"))
         }));
         let n = page.rows.len();
@@ -411,7 +411,7 @@ impl Nib {
                             .when(matches!(cell, SCell::Int(_) | SCell::Real(_)), |d| d.font_family(theme::mono_font()))
                             .text_color(if dim { p.fg_dim } else { p.fg }).when(dim, |d| d.italic())
                             .when(is_sel, |d| d.bg(p.selection))
-                            .on_click(cx.listener(move |this, _, _, cx| this.sql_pick_cell(id, g, r, c, cx)))
+                            .when(cell_text(cell).chars().count() > 20, |d| d.tooltip(crate::tip(cell_text(cell)))).on_click(cx.listener(move |this, _, _, cx| this.sql_pick_cell(id, g, r, c, cx)))
                             .child(cell_text(cell))
                     })))
             }).collect::<Vec<_>>()
@@ -437,13 +437,13 @@ impl Nib {
                 let on = s.sel == Some(ix);
                 let count = match (&tb.kind, tb.rows) { (TableKind::View, _) => "view".to_string(), (_, Some(n)) if n >= nib_sqlite::COUNT_CAP => format!("{}+", group(n)), (_, Some(n)) => group(n), _ => String::new() };
                 Some(h_flex().id(("sqlti", ix)).h(px(26.)).px_2().gap_2().items_center().cursor_pointer().text_xs().when(on, |d| d.bg(p.selection)).when(!on, |d| d.hover(|d| d.bg(p.hover)))
-                    .on_click(cx.listener(move |this, _, _, cx| this.sql_select(id, ix, cx)))
+                    .tooltip(crate::tip(format!("{} - click to browse its rows", tb.name))).on_click(cx.listener(move |this, _, _, cx| this.sql_select(id, ix, cx)))
                     .child(div().flex_1().min_w_0().truncate().text_color(p.fg).child(tb.name.clone()))
-                    .child(div().flex_none().text_color(p.fg_dim).child(count)))
+                    .child(div().id(("sqlc", ix)).tooltip(crate::tip(if matches!(tb.kind, TableKind::View) { "This is a view (a saved query), not a table" } else { "Number of rows; N+ means counting stopped at its limit" })).flex_none().text_color(p.fg_dim).child(count)))
             }).collect::<Vec<_>>()
         })).size_full().track_scroll(&s.tlist);
         let left = v_flex().w(px(210.)).flex_none().h_full().border_r_1().border_color(p.border).bg(p.panel)
-            .child(div().px_2().py(px(6.)).text_xs().text_color(p.fg_dim).border_b_1().border_color(p.border).child(format!("{} table{}", s.tables.len(), if s.tables.len() == 1 { "" } else { "s" })))
+            .child(div().id("sq-tcount").tooltip(crate::tip("Tables and views in this database; click one to browse its rows")).px_2().py(px(6.)).text_xs().text_color(p.fg_dim).border_b_1().border_color(p.border).child(format!("{} table{}", s.tables.len(), if s.tables.len() == 1 { "" } else { "s" })))
             .child(div().relative().flex_1().min_h_0().child(tl).child(Scrollbar::vertical(&s.tlist)));
 
         // top bar of the main pane
@@ -453,14 +453,14 @@ impl Nib {
         let label = if s.main_busy { "Loading...".to_string() } else { range_label(s.page_no, shown, total) };
         let can_next = has_next(s.page_no, shown, total);
         let bar = h_flex().flex_none().flex_wrap().gap_2().p_2().items_center().border_b_1().border_color(p.border)
-            .child(div().text_sm().font_weight(FontWeight::BOLD).text_color(p.fg).child(tb.map(|t| t.name.clone()).unwrap_or_else(|| "No tables".into())))
-            .child(div().text_xs().text_color(p.fg_dim).child(label))
-            .child(btn("sq-prev", "\u{25C0} Prev", false).opacity(if s.page_no > 0 { 1.0 } else { 0.4 }).on_click(cx.listener(move |this, _, _, cx| this.sql_page_step(id, false, cx))))
-            .child(btn("sq-next", "Next \u{25B6}", false).opacity(if can_next { 1.0 } else { 0.4 }).on_click(cx.listener(move |this, _, _, cx| this.sql_page_step(id, true, cx))))
-            .child(btn("sq-schema", "Schema", s.schema).on_click(cx.listener(move |this, _, _, cx| this.sql_toggle_schema(id, cx))))
-            .child(btn("sq-ccell", "Copy cell", false).opacity(if s.cell.is_some() { 1.0 } else { 0.4 }).on_click(cx.listener(move |this, _, _, cx| this.sql_copy(id, false, cx))))
-            .child(btn("sq-crow", "Copy row", false).opacity(if s.cell.is_some() { 1.0 } else { 0.4 }).on_click(cx.listener(move |this, _, _, cx| this.sql_copy(id, true, cx))))
-            .child(btn("sq-qtoggle", "Query", s.q_open).on_click(cx.listener(move |this, _, _, cx| { if let Some(s) = this.sql_by_id(id) { s.q_open ^= true; } cx.notify(); })));
+            .child(div().id("sq-name").tooltip(crate::tip("The table or view being browsed")).text_sm().font_weight(FontWeight::BOLD).text_color(p.fg).child(tb.map(|t| t.name.clone()).unwrap_or_else(|| "No tables".into())))
+            .child(div().id("sq-range").tooltip(crate::tip("Which rows are shown on this page, and how many the table has")).text_xs().text_color(p.fg_dim).child(label))
+            .child(btn("sq-prev", "\u{25C0} Prev", false).tooltip(crate::tip("Show the previous page of rows")).opacity(if s.page_no > 0 { 1.0 } else { 0.4 }).on_click(cx.listener(move |this, _, _, cx| this.sql_page_step(id, false, cx))))
+            .child(btn("sq-next", "Next \u{25B6}", false).tooltip(crate::tip("Show the next page of rows")).opacity(if can_next { 1.0 } else { 0.4 }).on_click(cx.listener(move |this, _, _, cx| this.sql_page_step(id, true, cx))))
+            .child(btn("sq-schema", "Schema", s.schema).tooltip(crate::tip("Show the column names and types of this table instead of its rows")).on_click(cx.listener(move |this, _, _, cx| this.sql_toggle_schema(id, cx))))
+            .child(btn("sq-ccell", "Copy cell", false).tooltip(crate::tip("Copy the value of the selected cell (click a cell first)")).opacity(if s.cell.is_some() { 1.0 } else { 0.4 }).on_click(cx.listener(move |this, _, _, cx| this.sql_copy(id, false, cx))))
+            .child(btn("sq-crow", "Copy row", false).tooltip(crate::tip("Copy the selected row as tab-separated text (click a cell first)")).opacity(if s.cell.is_some() { 1.0 } else { 0.4 }).on_click(cx.listener(move |this, _, _, cx| this.sql_copy(id, true, cx))))
+            .child(btn("sq-qtoggle", "Query", s.q_open).tooltip(crate::tip("Show or hide the SQL query panel (read-only queries)")).on_click(cx.listener(move |this, _, _, cx| { if let Some(s) = this.sql_by_id(id) { s.q_open ^= true; } cx.notify(); })));
 
         let main: AnyElement = if s.schema {
             let cols = tb.map(|t| t.columns.clone()).unwrap_or_default();
@@ -494,21 +494,21 @@ impl Nib {
                 } else { row.child(if l.is_empty() { " ".to_string() } else { l.clone() }) }
             }).collect::<Vec<_>>();
             let input = div().id("sql-in").h(px(98.)).flex_none().p_2().overflow_hidden().rounded(px(theme::CTRL)).bg(p.editor).border_1().border_color(if s.q_focus { p.accent } else { p.border })
-                .font_family(theme::mono_font()).text_size(px(13.)).text_color(p.fg).cursor_text()
+                .font_family(theme::mono_font()).text_size(px(13.)).text_color(p.fg).cursor_text().tooltip(crate::tip("Type a read-only SQL query, e.g. SELECT * FROM table_name LIMIT 100; Ctrl+Enter runs it"))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| { this.find_active = false; this.tree_focus = false; if let Some(s) = this.sql_by_id(id) { s.q_focus = true; s.q.cur = s.q.text.chars().count(); } cx.stop_propagation(); cx.notify(); }))
                 .child(if s.q.text.is_empty() && !s.q_focus { div().text_color(p.fg_dim).child("SELECT * FROM table_name LIMIT 100   (read-only; Ctrl+Enter to run)").into_any_element() } else { v_flex().children(rows).into_any_element() });
             let note: AnyElement = match (&s.qerr, &s.qnote) {
-                (Some(e), _) => div().flex_1().min_w_0().truncate().text_xs().text_color(p.error).child(e.clone()).into_any_element(),
-                (None, Some(n)) => div().flex_1().min_w_0().truncate().text_xs().text_color(p.fg_dim).child(n.clone()).into_any_element(),
+                (Some(e), _) => div().id("sq-note").tooltip(crate::tip(e.clone())).flex_1().min_w_0().truncate().text_xs().text_color(p.error).child(e.clone()).into_any_element(),
+                (None, Some(n)) => div().id("sq-note").tooltip(crate::tip(n.clone())).flex_1().min_w_0().truncate().text_xs().text_color(p.fg_dim).child(n.clone()).into_any_element(),
                 _ => div().flex_1().into_any_element(),
             };
             let result: AnyElement = if s.qres.is_some() { self.sql_grid(id, Gid::Query, p, cx) } else { div().flex_1().into_any_element() };
             let ph = (self.vp_h * 0.42).clamp(220.0, 360.0);
             v_flex().flex_none().h(px(ph)).gap_2().p_2().border_t_1().border_color(p.border).bg(p.panel)
                 .child(h_flex().gap_2().items_center()
-                    .child(div().text_xs().font_weight(FontWeight::BOLD).text_color(p.fg_dim).child("QUERY"))
-                    .child(small_btn("sq-run", if running { "Running..." } else { "Run (Ctrl+Enter)" }, !running, p).px_2().opacity(if running { 0.5 } else { 1.0 }).on_click(cx.listener(move |this, _, _, cx| this.sql_run(id, cx))))
-                    .children(running.then(|| btn("sq-cancel", "Cancel", false).on_click(cx.listener(move |this, _, _, cx| this.sql_cancel(id, cx)))))
+                    .child(div().id("sq-title").tooltip(crate::tip("SQL query panel: results appear below the box")).text_xs().font_weight(FontWeight::BOLD).text_color(p.fg_dim).child("QUERY"))
+                    .child(small_btn("sq-run", if running { "Running..." } else { "Run (Ctrl+Enter)" }, !running, p).tooltip(crate::tip("Run the query in the box (read-only; Ctrl+Enter)")).px_2().opacity(if running { 0.5 } else { 1.0 }).on_click(cx.listener(move |this, _, _, cx| this.sql_run(id, cx))))
+                    .children(running.then(|| btn("sq-cancel", "Cancel", false).tooltip(crate::tip("Stop the running query")).on_click(cx.listener(move |this, _, _, cx| this.sql_cancel(id, cx)))))
                     .child(note))
                 .child(input)
                 .child(result)

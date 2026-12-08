@@ -180,8 +180,8 @@ pub fn block_el(src: &str, ord: Option<usize>, id: &str, max_w: f32, c: &Pc) -> 
         let mut r = h_flex().w_full().items_center().justify_between().child(div().text_xs().text_color(p.fg_dim).child("mermaid"));
         let mut btns = h_flex().gap_1();
         for e in extra { btns = btns.child(e); }
-        btns = btns.child(link_btn(format!("{id}s"), if state { "Hide source" } else { "Show source" }, p).on_click(move |_, _, cx| { w1.update(cx, |t, cx| t.mmd_toggle_src(k, cx)).ok(); }))
-            .child(link_btn(format!("{id}cp"), "Copy source", p).on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))));
+        btns = btns.child(link_btn(format!("{id}s"), if state { "Hide source" } else { "Show source" }, p).tooltip(crate::tip(if state { "Hide the Mermaid source under the diagram" } else { "Show the Mermaid source text under the diagram" })).on_click(move |_, _, cx| { w1.update(cx, |t, cx| t.mmd_toggle_src(k, cx)).ok(); }))
+            .child(link_btn(format!("{id}cp"), "Copy source", p).tooltip(crate::tip("Copy the Mermaid source text to the clipboard")).on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))));
         r = r.child(btns);
         r
     };
@@ -192,7 +192,7 @@ pub fn block_el(src: &str, ord: Option<usize>, id: &str, max_w: f32, c: &Pc) -> 
             let (w, h) = (*w as f32, *h as f32);
             let kk = (max_w / w).min(1.0);
             let wk = weak.clone();
-            let open = link_btn(format!("{id}o"), "Open large", p).on_click(move |_, _, cx| { wk.update(cx, |t, cx| t.mmd_open_large(k, cx)).ok(); }).into_any_element();
+            let open = link_btn(format!("{id}o"), "Open large", p).tooltip(crate::tip("Open this diagram in its own tab at full size")).on_click(move |_, _, cx| { wk.update(cx, |t, cx| t.mmd_open_large(k, cx)).ok(); }).into_any_element();
             let mut f = frame().child(head(id, vec![open])).child(img(im.clone()).w(px(w * kk)).h(px(h * kk)).object_fit(ObjectFit::Contain).flex_none());
             if state { f = f.child(code_el(&lang, &src_trim, &format!("{id}x"), c)); }
             f.into_any_element()

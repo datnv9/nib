@@ -170,7 +170,7 @@ impl Nib {
                         match g.clone() { Some(g) => this.change_act(act, g, cx), None => this.tree_act(act, t.clone(), cx) }
                         cx.notify();
                     }))
-                    .child(div().child(label)).child(div().text_xs().text_color(p.fg_dim).truncate().max_w(px(110.)).child(hint))
+                    .tooltip(crate::tip(match act { TAct::Sep => "", TAct::Open => "Open this file in a tab", TAct::OpenSide => "Open this file in the pane on the other side", TAct::Reveal => "Show it in Windows File Explorer", TAct::Terminal => "Open the built-in terminal in this folder", TAct::SelCompare => "Remember this file, then pick another and choose Compare with Selected", TAct::CompareWith => "Open a side-by-side compare of the remembered file and this one", TAct::CopyPath => "Copy the full path to the clipboard", TAct::CopyRel => "Copy the path relative to the open folder", TAct::Rename => "Rename it in place", TAct::Delete => "Delete it; asks first and moves it to the Recycle Bin", TAct::NewFile => "Create a new file here", TAct::NewFolder => "Create a new folder here", TAct::FindIn => "Search for text in this folder only", TAct::Refresh => "Re-read the file tree from disk", TAct::OpenChanges => "Open this file's diff", TAct::RevealInTree => "Switch to Files and select this file in the tree", TAct::StageFile => "Stage this file, or unstage it if it is already staged", TAct::DiscardFile => "Discard the changes in this file; asks first, cannot be undone" })).child(div().child(label)).child(div().text_xs().text_color(p.fg_dim).truncate().max_w(px(110.)).child(hint))
                     .into_any_element()
             }))
     }
@@ -453,7 +453,7 @@ impl Nib {
             let on = l == cur;
             h_flex().id(("lg", i)).h(px(26.)).flex_none().px_2().gap_2().items_center().rounded(px(theme::CTRL)).cursor_pointer()
                 .hover(|d| d.bg(p.hover)).active(|d| d.bg(p.border))
-                .on_click(cx.listener(move |this, _, _, cx| this.set_lang(l, cx)))
+                .tooltip(crate::tip(if l.is_none() { "Detect the language from the file name and content".to_string() } else { format!("Highlight this file as {name}") })).on_click(cx.listener(move |this, _, _, cx| this.set_lang(l, cx)))
                 .child(div().w(px(12.)).child(if on { "✓" } else { "" })).child(name)
         }));
         Some(div().absolute().bottom(px(bottom)).left(px(left)).occlude().w(px(w)).max_h(px(max_h)).p_1().gap_1().rounded(px(RADIUS)).bg(bg).shadow_lg()

@@ -202,7 +202,7 @@ pub(crate) fn code_el(lang: &Option<String>, text: &str, id: &str, c: &Pc) -> An
     let head = h_flex().w_full().px_3().py_1().items_center().justify_between().border_b_1().border_color(c.p.border)
         .child(div().text_xs().text_color(c.p.fg_dim).child(lang.clone().unwrap_or_default()))
         .child(div().id(eid(&format!("{id}c"))).px_2().rounded(px(theme::CTRL)).text_xs().text_color(c.p.fg_dim).cursor_pointer().hover(|d| d.bg(c.p.border))
-            .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))).child("Copy"));
+            .tooltip(crate::tip("Copy this code block to the clipboard")).on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))).child("Copy"));
     let mut lines: Vec<AnyElement> = all[..shown].iter().map(|l| div().whitespace_nowrap().min_h(px(18.)).child(if l.is_empty() { " ".to_string() } else { expand(l) }).into_any_element()).collect();
     if all.len() > shown { lines.push(div().text_color(c.p.fg_dim).child(format!("... {} more lines not shown", all.len() - shown)).into_any_element()); }
     v_flex().w_full().rounded(px(theme::CTRL + 2.0)).bg(c.p.hover).border_1().border_color(c.p.border).overflow_hidden()
@@ -355,9 +355,9 @@ impl Nib {
         };
         let mut bar = h_flex().flex_none().gap_2().px_2().py(px(4.)).items_center().border_b_1().border_color(p.border)
             .child(h_flex().p(px(2.)).gap(px(2.)).rounded(px(theme::CTRL)).bg(p.editor).border_1().border_color(p.border)
-                .child(seg("pm-src", "Source", m == PMode::Source).on_click(cx.listener(|this, _, _, cx| this.set_pmode(PMode::Source, cx))))
-                .child(seg("pm-prev", "Preview", m == PMode::Preview).on_click(cx.listener(|this, _, _, cx| this.set_pmode(PMode::Preview, cx))))
-                .child(seg("pm-split", "Split", m == PMode::Split).on_click(cx.listener(|this, _, _, cx| this.set_pmode(PMode::Split, cx)))));
+                .child(seg("pm-src", "Source", m == PMode::Source).tooltip(crate::tip("Show only the file text")).on_click(cx.listener(|this, _, _, cx| this.set_pmode(PMode::Source, cx))))
+                .child(seg("pm-prev", "Preview", m == PMode::Preview).tooltip(crate::tip("Show only the rendered preview")).on_click(cx.listener(|this, _, _, cx| this.set_pmode(PMode::Preview, cx))))
+                .child(seg("pm-split", "Split", m == PMode::Split).tooltip(crate::tip("Show the file text and the rendered preview side by side")).on_click(cx.listener(|this, _, _, cx| this.set_pmode(PMode::Split, cx)))));
         if kind == PKind::Html && m != PMode::Source {
             let id = t.id;
             if self.wv.has_html(id) {
@@ -376,7 +376,7 @@ impl Nib {
             }
         }
         if kind == PKind::Html {
-            bar = bar.child(small_btn("pm-browser", "Open in default browser", false, p).px_2().border_1().border_color(p.border).on_click(cx.listener(|this, _, _, cx| {
+            bar = bar.child(small_btn("pm-browser", "Open in default browser", false, p).px_2().border_1().border_color(p.border).tooltip(crate::tip("Open this HTML file in your default web browser")).on_click(cx.listener(|this, _, _, cx| {
                 let Some(t) = this.tabs.get(this.active) else { return };
                 if !open_html_file(&t.path) { this.dialog = Some(Dialog::Msg("Open in browser".into(), "Could not open this file in the default browser.".into())); cx.notify(); }
             })));

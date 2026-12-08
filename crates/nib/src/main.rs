@@ -17,6 +17,7 @@ mod fileicons;
 mod fsys;
 mod git;
 mod hl;
+mod ime;
 mod input;
 mod merge;
 mod mermaid;
@@ -256,6 +257,8 @@ struct Nib {
     qs: Option<quick::Qs>,
     tab_scroll: ScrollHandle,
     tab_seen: Cell<(u64, usize)>,
+    /// Characters of an IME composition currently shown in place (see ime.rs).
+    ime_marked: usize,
 }
 
 const LINE_H: f32 = 20.0;
@@ -304,7 +307,7 @@ impl Nib {
             pref: saved.dark, saved: saved.clone(), vp_h: 0.0, theme_touched: false, menu: None, menu_b: (0..MENUS.len()).map(|_| Rc::new(Cell::new(Bounds::default()))).collect(), dialog: None,
             icon: Arc::new(Image::from_bytes(ImageFormat::Png, ICON_PNG.to_vec())), last_title: String::new(), purged: false,
             blame_inline: saved.blame_inline, blame_gutter: saved.blame_gutter, diff_full: saved.diff_full, bcard: None, bhover: None, bpos: Point::default(), bseq: 0, bclose_seq: 0, bcard_hover: false, bmsgs: Default::default(),
-            tmenu: None, tedit: None, compare_sel: None, tree_focus: false, lang_menu: None, lang_b: Rc::new(Cell::new(Bounds::default())), qs: None, tab_scroll: ScrollHandle::new(), tab_seen: Cell::new((0, 0)),
+            tmenu: None, tedit: None, compare_sel: None, tree_focus: false, lang_menu: None, lang_b: Rc::new(Cell::new(Bounds::default())), qs: None, tab_scroll: ScrollHandle::new(), tab_seen: Cell::new((0, 0)), ime_marked: 0,
         };
         cx.on_app_quit(|this, _| { this.wv.shutdown(); this.term_kill_now(); this.save_settings(); async {} }).detach();
         std::thread::spawn(|| { webview::sweep_stale(&std::env::temp_dir()); });
@@ -1459,8 +1462,8 @@ This can take a few seconds.")));
                 lines.push(format!("Folder: {}", root.display()));
                 lines.push(note.into());
                 lines.push("LAN and Tailscale make the link reachable from other devices. LAN uses plain HTTP: the link can be sniffed on untrusted networks.".into());
-                let cancel = small_btn("sh-cancel", "Cancel", false, p).px_3().on_click(cx.listener(|t, _, _, cx| { t.dialog = None; cx.notify(); }));
-                let mk = |id: &'static str, label: &str, mode: cli::ShareMode, on: bool, root: PathBuf, cx: &mut Context<Self>| small_btn(id, label, on, p).px_3().on_click(cx.listener(move |t, _, _, cx| t.share_begin(root.clone(), mode, cx)));
+                let cancel = small_btn("sh-cancel", "Cancel", false, p).tooltip(crate::tip("Close this dialog without sharing anything")).px_3().on_click(cx.listener(|t, _, _, cx| { t.dialog = None; cx.notify(); }));
+                let mk = |id: &'static str, label: &str, mode: cli::ShareMode, on: bool, root: PathBuf, cx: &mut Context<Self>| small_btn(id, label, on, p).tooltip(crate::tip(match mode { cli::ShareMode::Lan => "Share on your local network over plain HTTP; anyone on the network who gets the link can read the folder", cli::ShareMode::Tailscale => "Share to your Tailscale devices only; the link works on your phone through the VPN", _ => "Share only on this computer; the link works here and nothing else can reach it" })).px_3().on_click(cx.listener(move |t, _, _, cx| t.share_begin(root.clone(), mode, cx)));
                 row = row.child(cancel)
                     .child(mk("sh-lan", "LAN (plain HTTP)", cli::ShareMode::Lan, false, root.clone(), cx))
                     .child(mk("sh-ts", "Tailscale", cli::ShareMode::Tailscale, false, root.clone(), cx))
@@ -1469,7 +1472,7 @@ This can take a few seconds.")));
             cli::Share::Starting(root, mode) => {
                 title = "Share over web".to_string();
                 lines.push(format!("Starting the {} server for {} ...", mode.label(), root.display()));
-                row = row.child(small_btn("sh-close", "Close", false, p).px_3().on_click(cx.listener(|t, _, _, cx| { t.dialog = None; cx.notify(); })));
+                row = row.child(small_btn("sh-close", "Close", false, p).tooltip(crate::tip("Close this dialog; sharing keeps running if it is already on")).px_3().on_click(cx.listener(|t, _, _, cx| { t.dialog = None; cx.notify(); })));
             }
             cli::Share::Running(r) => {
                 title = format!("Sharing over web ({})", r.mode.label());
@@ -1479,16 +1482,16 @@ This can take a few seconds.")));
                 if r.mode == cli::ShareMode::Lan { lines.push("Warning: plain HTTP on your network; anyone who sees the link can read the folder.".into()); }
                 lines.push(if r.keep { "Keep running after Nib closes: yes".into() } else { "Stops when Nib closes.".into() });
                 let (u1, u2, keep) = (r.url.clone(), r.url.clone(), r.keep);
-                row = row.child(small_btn("sh-keep", if keep { "Stop on exit" } else { "Keep running on exit" }, false, p).px_3().on_click(cx.listener(move |t, _, _, cx| { cli::share_set_keep(!keep); if let Some(r) = cli::share_running() { t.dialog = Some(Dialog::Share(cli::Share::Running(r))); } cx.notify(); })))
-                    .child(small_btn("sh-copy", "Copy link", false, p).px_3().on_click(cx.listener(move |_, _, _, cx| { cx.write_to_clipboard(ClipboardItem::new_string(u1.clone())); })))
-                    .child(small_btn("sh-open", "Open in browser", false, p).px_3().on_click(cx.listener(move |t, _, _, cx| { if !preview::open_url(&u2) { t.dialog = Some(Dialog::Msg("Open link".into(), "Could not open the link.".into())); cx.notify(); } })))
-                    .child(small_btn("sh-stop", "Stop sharing", true, p).px_3().on_click(cx.listener(|t, _, _, cx| t.share_end(cx))))
-                    .child(small_btn("sh-close", "Close", false, p).px_3().on_click(cx.listener(|t, _, _, cx| { t.dialog = None; cx.notify(); })));
+                row = row.child(small_btn("sh-keep", if keep { "Stop on exit" } else { "Keep running on exit" }, false, p).tooltip(crate::tip(if keep { "Sharing stops when Nib closes" } else { "Keep the web share running after Nib closes" })).px_3().on_click(cx.listener(move |t, _, _, cx| { cli::share_set_keep(!keep); if let Some(r) = cli::share_running() { t.dialog = Some(Dialog::Share(cli::Share::Running(r))); } cx.notify(); })))
+                    .child(small_btn("sh-copy", "Copy link", false, p).tooltip(crate::tip("Copy the secret link to the clipboard")).px_3().on_click(cx.listener(move |_, _, _, cx| { cx.write_to_clipboard(ClipboardItem::new_string(u1.clone())); })))
+                    .child(small_btn("sh-open", "Open in browser", false, p).tooltip(crate::tip("Open the link in your default browser")).px_3().on_click(cx.listener(move |t, _, _, cx| { if !preview::open_url(&u2) { t.dialog = Some(Dialog::Msg("Open link".into(), "Could not open the link.".into())); cx.notify(); } })))
+                    .child(small_btn("sh-stop", "Stop sharing", true, p).tooltip(crate::tip("Stop the web server; the link stops working")).px_3().on_click(cx.listener(|t, _, _, cx| t.share_end(cx))))
+                    .child(small_btn("sh-close", "Close", false, p).tooltip(crate::tip("Close this dialog; sharing keeps running if it is already on")).px_3().on_click(cx.listener(|t, _, _, cx| { t.dialog = None; cx.notify(); })));
             }
             cli::Share::Failed(e) => {
                 title = "Share over web".to_string();
                 lines.push(e.clone());
-                row = row.child(small_btn("sh-ok", "OK", true, p).px_3().on_click(cx.listener(|t, _, _, cx| { t.dialog = None; cx.notify(); })));
+                row = row.child(small_btn("sh-ok", "OK", true, p).tooltip(crate::tip("Close this message")).px_3().on_click(cx.listener(|t, _, _, cx| { t.dialog = None; cx.notify(); })));
             }
         }
         modal("dialog", 520., p, |c| c
@@ -1586,6 +1589,7 @@ This can take a few seconds.")));
                 h_flex().id(("hm", i)).h(px(28.)).px_2().items_center().justify_between().rounded(px(theme::CTRL)).cursor_pointer()
                     .bg(if on { hover } else { hsla(0., 0., 0., 0.) }).hover(move |d| d.bg(hover))
                     .child(*m).child(div().text_xs().text_color(p.fg_dim).child("›"))
+                    .tooltip(crate::tip(match i { 0 => "File: open, save, compare, share over web, exit", 1 => "Edit: find, replace, go to line or file", 2 => "View: theme, tree columns, split panes", 3 => "Git: changes, refresh, blame", 4 => "Terminal: show or hide the built-in terminal", _ => "Help: right-click menu, PATH, default editor, about" }))
                     .on_click(cx.listener(move |t, _, _, cx| { t.menu = Some(i); cx.notify(); }))
                     .on_hover(cx.listener(move |t, h: &bool, _, cx| { if *h && t.menu != Some(i) { t.menu = Some(i); cx.notify(); } }))
             }));
@@ -1597,6 +1601,7 @@ This can take a few seconds.")));
                 if act == Act::Sep { return div().h(px(1.)).mx_2().my_1().bg(p.border).into_any_element(); }
                 let off = act == Act::Off;
                 h_flex().id(("mi", open * 16 + k)).h(px(28.)).px_2().gap_6().items_center().justify_between().rounded(px(theme::CTRL))
+                    .when(!menu_tip(label).is_empty(), |d| d.tooltip(crate::tip(menu_tip(label))))
                     .when(off, |d| d.text_color(p.fg_dim.opacity(0.6)))
                     .when(!off, |d| d.cursor_pointer().hover(|d| d.bg(p.hover)).active(|d| d.bg(p.border)).on_click(cx.listener(move |t, _, w, cx| t.do_act(act, w, cx))))
                     .child(h_flex().gap_2().child(div().w(px(12.)).child(if checked { "✓" } else { "" })).child(label))
@@ -1628,6 +1633,7 @@ This can take a few seconds.")));
                 let on = self.cols & b != 0;
                 h_flex().id(("col", b as usize)).h(px(28.)).px_2().gap_2().items_center().rounded(px(theme::CTRL)).cursor_pointer()
                     .hover(|d| d.bg(p.hover)).active(|d| d.bg(p.border))
+                    .tooltip(crate::tip(format!("Show or hide the {l} column in the file tree")))
                     .on_click(cx.listener(move |t, _, _, cx| { t.cols ^= b; cx.notify(); }))
                     .child(div().w(px(12.)).child(if on { "✓" } else { "" })).child(l)
             }))
@@ -1645,7 +1651,9 @@ This can take a few seconds.")));
         let seg = h_flex().w_full().h(px(30.)).bg(seg_bg).border_b_1().border_color(p.border).children(tabs.into_iter().enumerate().map(|(i, (id, label, on))| {
             div().id(id).flex_1().h_full().flex().items_center().justify_center().text_sm().text_color(if on { p.fg } else { p.fg_dim })
                 .border_b_2().border_color(if on { p.accent } else { gpui_kit::transparent_black() })
-                .when(on, |d| d.bg(sel)).when(!on, |d| d.hover(move |d| d.bg(hover))).cursor_pointer().child(label)
+                .when(on, |d| d.bg(sel)).when(!on, |d| d.hover(move |d| d.bg(hover))).cursor_pointer()
+                .tooltip(crate::tip(match i { 0 => "Files: browse the open folder as a tree", 1 => "Search: find text in every file of the open folder (Ctrl+Shift+F)", _ => "Changes: files modified, staged or untracked in this git repository" }))
+                .child(label)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.menu = None;
                     match i {
@@ -1670,6 +1678,7 @@ This can take a few seconds.")));
         let ham = div().id("hamburger").occlude().relative().w(px(32.)).h(px(28.)).flex_none().flex().flex_col().items_center().justify_center().gap(px(3.)).rounded(px(theme::CTRL))
             .bg(if open { hover } else { none }).hover(move |d| d.bg(hover)).cursor_pointer()
             .child(canvas(move |b, _, _| cellb.set(b), |_, _, _, _| {}).absolute().size_full())
+            .tooltip(crate::tip("Main menu: File, Edit, View, Git, Terminal, Help"))
             .children((0..3).map(|_| div().w(px(14.)).h(px(1.5)).rounded_full().bg(p.fg)))
             .on_click(cx.listener(|t, _, _, cx| { t.menu = if t.menu.is_some() { None } else { Some(HAM) }; cx.notify(); }));
         let (ticon, tname, tnext) = match self.pref {
@@ -1694,6 +1703,7 @@ This can take a few seconds.")));
                 .bg(if on { p.tab_active } else { none })
                 .text_color(if on { p.fg } else { p.fg_dim })
                 .when(!on, |d| d.hover(|d| d.bg(p.hover)).active(|d| d.bg(p.border)))
+                .tooltip(crate::tip(if t.path.as_os_str().is_empty() { format!("{}", t.name) } else { format!("{} - middle-click closes, right-click for more", t.path.display()) }))
                 .on_click(cx.listener(move |this, _, _, cx| { this.menu = None; this.activate(i, cx) }))
                 .on_mouse_up(MouseButton::Middle, cx.listener(move |this, _, _, cx| { this.request_close(i, cx); cx.stop_propagation(); }))
                 .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| { this.tab_menu_open(i, ev.position, cx); cx.stop_propagation(); }))
@@ -1702,6 +1712,7 @@ This can take a few seconds.")));
                 .child(div().id(("x", i)).relative().w(px(18.)).h(px(18.)).flex_none().flex().items_center().justify_center().rounded(px(4.)).text_xs()
                     .text_color(p.fg_dim)
                     .hover(|d| d.bg(p.border).text_color(p.fg))
+                    .tooltip(crate::tip(if dirty { "Close tab (asks to save its unsaved changes)" } else { "Close tab (Ctrl+W)" }))
                     .on_click(cx.listener(move |this, _, _, cx| { this.request_close(i, cx); cx.stop_propagation(); }))
                     .child(div().absolute().when(!on, |d| d.invisible()).group_hover(g2, |d| d.visible()).child("×"))
                     .when(dirty, |d| d.child(div().absolute().size_full().flex().items_center().justify_center().bg(if on { p.tab_active } else { none })
@@ -1767,21 +1778,21 @@ This can take a few seconds.")));
         if mode == 3 {
         } else if mode == 8 {
             let (reg, blocked) = match &self.dialog { Some(Dialog::Assoc(_, r, b)) => (*r, *b), _ => (false, false) };
-            if reg { row = row.child(small_btn("dl-unassoc", "Undo", false, p).px_3().on_click(cx.listener(|t, _, _, cx| { t.dialog = None; t.assoc_job(true, cx); cx.notify(); }))); }
-            if blocked { row = row.child(small_btn("dl-settings", "Open Windows Settings", false, p).px_3().on_click(cx.listener(|t, _, _, cx| { if !assoc::open_settings() { t.dialog = Some(Dialog::Msg("Default editor".into(), "Could not open Windows Settings.".into())); } cx.notify(); }))); }
-            row = row.child(small_btn("dl-ok", "OK", true, p).px_3().on_click(cx.listener(|t, _, _, cx| { t.dialog = None; cx.notify(); })));
+            if reg { row = row.child(small_btn("dl-unassoc", "Undo", false, p).tooltip(crate::tip("Remove the file-type associations Nib registered and restore the previous defaults")).px_3().on_click(cx.listener(|t, _, _, cx| { t.dialog = None; t.assoc_job(true, cx); cx.notify(); }))); }
+            if blocked { row = row.child(small_btn("dl-settings", "Open Windows Settings", false, p).tooltip(crate::tip("Open Windows Settings > Default apps to finish choosing Nib")).px_3().on_click(cx.listener(|t, _, _, cx| { if !assoc::open_settings() { t.dialog = Some(Dialog::Msg("Default editor".into(), "Could not open Windows Settings.".into())); } cx.notify(); }))); }
+            row = row.child(small_btn("dl-ok", "OK", true, p).tooltip(crate::tip("Close this message")).px_3().on_click(cx.listener(|t, _, _, cx| { t.dialog = None; cx.notify(); })));
         } else if mode == 7 {
-            row = row.child(small_btn("dl-cancel", "Cancel", false, p).px_3().on_click(cx.listener(|t, _, _, cx| { t.dialog = None; cx.notify(); })))
-                .child(small_btn("dl-winget", "Install with winget", false, p).px_3().on_click(cx.listener(|t, _, _, cx| { t.get_git(true, cx); cx.notify(); })))
-                .child(small_btn("dl-ok", "Download portable Git", true, p).px_3().on_click(cx.listener(|t, _, _, cx| { t.get_git(false, cx); cx.notify(); })));
+            row = row.child(small_btn("dl-cancel", "Cancel", false, p).tooltip(crate::tip("Close this dialog and do nothing")).px_3().on_click(cx.listener(|t, _, _, cx| { t.dialog = None; cx.notify(); })))
+                .child(small_btn("dl-winget", "Install with winget", false, p).tooltip(crate::tip("Install Git for Windows for the whole computer with winget; Windows asks for admin rights")).px_3().on_click(cx.listener(|t, _, _, cx| { t.get_git(true, cx); cx.notify(); })))
+                .child(small_btn("dl-ok", "Download portable Git", true, p).tooltip(crate::tip("Download MinGit from github.com (SHA-256 checked) next to Nib; nothing is installed system-wide")).px_3().on_click(cx.listener(|t, _, _, cx| { t.get_git(false, cx); cx.notify(); })));
         } else if mode != 0 {
-            row = row.child(small_btn("dl-cancel", "Cancel", false, p).px_3().on_click(cx.listener(|t, _, _, cx| { t.dialog = None; cx.notify(); })))
-                .child(small_btn("dl-ok", match mode { 1 => "Delete all data", 4 => "Move to Recycle Bin", 5 => "Open", 6 => "Run scripts", _ => "Discard" }, true, p).px_3().on_click(cx.listener(|t, _, _, cx| {
+            row = row.child(small_btn("dl-cancel", "Cancel", false, p).tooltip(crate::tip("Close this dialog and do nothing")).px_3().on_click(cx.listener(|t, _, _, cx| { t.dialog = None; cx.notify(); })))
+                .child(small_btn("dl-ok", match mode { 1 => "Delete all data", 4 => "Move to Recycle Bin", 5 => "Open", 6 => "Run scripts", _ => "Discard" }, true, p).tooltip(crate::tip(match mode { 1 => "Remove every Nib setting, log, menu entry and PATH entry; cannot be undone", 4 => "Move it to the Recycle Bin; you can restore it from there", 5 => "Open the link in your default browser", 6 => "Run this page's JavaScript in an isolated sandbox", _ => "Discard the changes to this file; cannot be undone" })).px_3().on_click(cx.listener(|t, _, _, cx| {
                     match t.dialog.clone() { Some(Dialog::Scripts(id)) => { t.dialog = None; t.wv_set_scripts(id, true, cx); } Some(Dialog::Link(u)) => { t.dialog = None; if !preview::open_url(&u) { t.dialog = Some(Dialog::Msg("Open link".into(), "Could not open the link.".into())); } } Some(Dialog::Discard(p, k)) => { t.dialog = None; t.discard_file(&p, k, cx); } Some(Dialog::Trash(p, ..)) => { t.dialog = None; t.trash_run(p, cx); } _ => t.do_purge() }
                     cx.notify();
                 })));
         } else {
-            row = row.child(small_btn("dl-ok", "OK", true, p).px_3().on_click(cx.listener(|t, _, _, cx| { t.dialog = None; cx.notify(); })));
+            row = row.child(small_btn("dl-ok", "OK", true, p).tooltip(crate::tip("Close this message")).px_3().on_click(cx.listener(|t, _, _, cx| { t.dialog = None; cx.notify(); })));
         }
         Some(modal("dialog", 440., p, |c| c
             .child(div().text_sm().text_color(p.fg).child(title))
@@ -1840,8 +1851,73 @@ impl AssetSource for NibAssets {
     fn list(&self, path: &str) -> Result<Vec<SharedString>> { gpui_kit::assets::Assets.list(path) }
 }
 
+fn git_code_tip(c: char, dir: bool) -> &'static str {
+    if dir { return "This folder contains files with git changes"; }
+    match c { 'M' => "Modified: this file has changes not yet committed", 'A' => "Added: new file staged for the next commit", 'D' => "Deleted from the working tree", 'U' => "Untracked: git does not know this file yet", '!' => "Merge conflict: resolve it before committing", _ => "Git status of this file" }
+}
+
+fn status_tip(s: &str) -> &'static str {
+    if s.starts_with("Ln ") { "Cursor position: line and column" }
+    else if s.ends_with("lines selected") { "Number of lines selected" }
+    else if s.ends_with("selected") { "Number of characters selected" }
+    else if s.starts_with("Indexing") { "Building the line index of this large file; position shows when ready" }
+    else if s.ends_with("tables") { "Number of tables in this database" }
+    else if s.ends_with(" B") || s.ends_with("KB") || s.ends_with("MB") || s.ends_with("GB") { "File size" }
+    else { "Status of the active view" }
+}
+
+fn menu_tip(label: &str) -> &'static str {
+    match label {
+        "Open File…" => "Open a file in a new tab",
+        "Open Folder…" => "Choose a folder to browse in the sidebar and use as the workspace",
+        "Save" => "Save the active file (Ctrl+S)",
+        "Save All" => "Save every open file that has unsaved changes",
+        "Close Tab" => "Close the active tab; asks first if it has unsaved changes (Ctrl+W)",
+        "Compare Files…" => "Pick two files and open a side-by-side compare tab",
+        "Compare Active File With…" => "Pick a file to compare with the active tab",
+        "Share over web…" => "Serve the open folder read-only to a phone or browser through a secret link",
+        "Exit" => "Quit Nib; asks first if files have unsaved changes",
+        "Find" => "Find text in the active file (Ctrl+F)",
+        "Replace" => "Find and replace in the active file (Ctrl+H)",
+        "Find in Files" => "Search every file of the open folder (Ctrl+Shift+F)",
+        "Go to Tab / File…" => "Jump to an open tab or any file by name (Ctrl+P)",
+        "Go to Line…" => "Jump to a line number in the active file (Ctrl+G)",
+        "Theme: System" => "Follow the Windows light or dark setting",
+        "Theme: Light" => "Always use the light theme",
+        "Theme: Dark" => "Always use the dark theme",
+        "Column: Size" => "Show or hide the Size column in the file tree",
+        "Column: Modified" => "Show or hide the Modified column in the file tree",
+        "Column: Created" => "Show or hide the Created column in the file tree",
+        "Column: Type" => "Show or hide the Type column in the file tree",
+        "Split Editor Right" => "Show the active file in a second pane on the right (Ctrl+\\)",
+        "Close Pane / Join" => "Close the focused pane and merge it into its neighbour",
+        "Focus Next Pane" => "Move keyboard focus to the next pane (Ctrl+K Ctrl+Right)",
+        "Show Changes" => "Open the list of changed files of this git repository in the sidebar",
+        "Refresh" => "Re-read the git status of the repository",
+        "Toggle line blame (inline)" => "Show or hide git blame (author, date) after the current line",
+        "Toggle blame gutter" => "Show or hide git blame for every line beside the line numbers",
+        "Hide Terminal" => "Hide the built-in terminal panel (Ctrl+`)",
+        "Show Terminal" => "Show the built-in terminal panel (Ctrl+`)",
+        "Install right-click menu" => "Add Open with Nib to the Explorer right-click menu",
+        "Remove right-click menu" => "Remove the Nib entry from the Explorer right-click menu",
+        "Add to PATH" => "Add Nib's folder to your user PATH so the nib command works in any terminal",
+        "Remove from PATH" => "Remove Nib's folder from your user PATH",
+        "Default Editor for Code Files…" => "Make Nib the default app for code and text file types",
+        "Delete all data…" => "Remove everything Nib wrote (menu entries, PATH, settings, logs); asks to confirm",
+        "About" => "Show the version, licences and install status",
+        "Get Git…" => "Download or install Git; Nib needs it for changes, diffs and blame",
+        _ => "",
+    }
+}
+
 /// Plain text tooltip.
 struct Tip(SharedString);
+
+/// Tooltip builder for `.tooltip(tip("..."))` on any element with an `.id(..)`.
+pub(crate) fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let text: SharedString = text.into();
+    move |_, cx| cx.new(|_| Tip(text.clone())).into()
+}
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(if gpui_kit::component::Theme::global(cx).mode.is_dark() { ThemeMode::Dark } else { ThemeMode::Light });
@@ -1886,9 +1962,11 @@ impl Render for Nib {
         } else if self.root.is_none() {
             let primary = div().id("es-folder").h(px(30.)).w_full().flex().items_center().justify_center().rounded(px(theme::CTRL)).bg(p.accent).text_color(rgb(0xffffff)).text_sm().cursor_pointer()
                 .hover(|d| d.opacity(0.9)).active(|d| d.opacity(0.8)).child("Open Folder")
+                .tooltip(crate::tip("Choose a folder to browse in the sidebar and use as the workspace"))
                 .on_click(cx.listener(|this, _, w, cx| this.do_act(Act::OpenFolder, w, cx)));
             let secondary = div().id("es-file").h(px(30.)).w_full().flex().items_center().justify_center().rounded(px(theme::CTRL)).border_1().border_color(p.border).text_color(p.fg).text_sm().cursor_pointer()
                 .hover(|d| d.bg(p.hover)).active(|d| d.bg(p.border)).child("Open File")
+                .tooltip(crate::tip("Open a single file in a new tab"))
                 .on_click(cx.listener(|this, _, w, cx| this.do_act(Act::OpenFile, w, cx)));
             v_flex().size_full().px_4().pt_6().gap_3()
                 .child(div().text_sm().text_color(p.fg_dim).child("You have not opened a folder yet."))
@@ -1954,12 +2032,14 @@ impl Render for Nib {
                             4 => cell(wd).child(fmt_time(row.created)),
                             _ => cell(wd).child(if row.is_dir { "Folder".to_string() } else { match row.name.rsplit_once('.') { Some((n, e)) if !n.is_empty() => format!("{} file", e.to_uppercase()), _ => "File".into() } }),
                         }))
-                        .child(div().w(px(14.)).flex_none().flex().items_center().justify_center().text_xs()
+                        .child(div().id(("gst", ix)).w(px(14.)).flex_none().flex().items_center().justify_center().text_xs()
+                            .when(code.is_some(), |d| d.tooltip(crate::tip(git_code_tip(code.unwrap_or(' '), row.is_dir))))
                             .children(code.map(|c| if row.is_dir { div().w(px(6.)).h(px(6.)).rounded_full().bg(rgb(git::color(c, dark))).into_any_element() }
                                 else { div().text_color(rgb(git::color(c, dark))).child(c.to_string()).into_any_element() }))))
                 }).collect::<Vec<_>>()
             })).size_full().track_scroll(&self.tree_scroll);
             let head = h_flex().id("tree-head").h(px(24.)).mx_1().pr(px(1.)).gap_2().items_center().flex_none().border_b_1().border_color(p.border).cursor_pointer()
+                .tooltip(crate::tip("Column headers. Click or right-click to choose which columns show: Size, Modified, Created, Type"))
                 .on_mouse_down(MouseButton::Right, cx.listener(|t, ev: &MouseDownEvent, _, cx| { t.menu = None; t.col_menu = Some(ev.position); cx.stop_propagation(); cx.notify(); }))
                 .on_mouse_down(MouseButton::Left, cx.listener(|t, ev: &MouseDownEvent, _, cx| { t.menu = None; t.col_menu = if t.col_menu.is_some() { None } else { Some(ev.position) }; cx.stop_propagation(); cx.notify(); }))
                 .child(div().flex_1().pl(px(6.0 + 14.0 + 4.0)).text_xs().text_color(p.fg_dim).child("Name"))
@@ -1967,9 +2047,9 @@ impl Render for Nib {
             let tbtn = |id: &'static str, icon: &'static str| div().id(id).w(px(22.)).h(px(22.)).flex().flex_none().items_center().justify_center().rounded(px(4.)).cursor_pointer()
                 .hover(|d| d.bg(p.hover)).active(|d| d.bg(p.border)).child(svg().path(icon).w(px(14.)).h(px(14.)).text_color(p.fg_dim));
             let title = h_flex().h(px(26.)).mx_1().pl_2().pr_1().gap_1().items_center().flex_none()
-                .child(div().flex_1().min_w_0().truncate().text_xs().text_color(p.fg_dim).child(root_name.clone()))
-                .child(tbtn("tt-refresh", "icons/refresh-cw.svg").on_click(cx.listener(|t, _, _, cx| t.refresh_tree(cx))))
-                .child(tbtn("tt-collapse", "nib/collapse-all.svg").on_click(cx.listener(|t, _, _, cx| t.collapse_all(cx))));
+                .child(div().id("tree-title").flex_1().min_w_0().truncate().text_xs().text_color(p.fg_dim).tooltip(crate::tip(match &self.root { Some(r) => format!("Open folder: {}", r.display()), None => "No folder open".to_string() })).child(root_name.clone()))
+                .child(tbtn("tt-refresh", "icons/refresh-cw.svg").tooltip(crate::tip("Refresh the file tree from disk")).on_click(cx.listener(|t, _, _, cx| t.refresh_tree(cx))))
+                .child(tbtn("tt-collapse", "nib/collapse-all.svg").tooltip(crate::tip("Collapse all folders in the tree")).on_click(cx.listener(|t, _, _, cx| t.collapse_all(cx))));
             v_flex().size_full().child(title).child(head)
                 .child(div().id("tree-body").relative().flex_1().min_h_0().pt_1().child(list).child(Scrollbar::vertical(&self.tree_scroll))
                     .on_mouse_down(MouseButton::Right, cx.listener(|this, ev: &MouseDownEvent, _, cx| { this.open_tree_menu(ev.position, None, cx); cx.stop_propagation(); })))
@@ -1989,6 +2069,7 @@ impl Render for Nib {
 
         // 5 px grab strip centred on the sidebar's 1 px right border (absolute, painted last so it wins the hit test)
         let handle = div().id("sb-handle").absolute().top_0().bottom_0().left(px(self.sidebar_w - 2.0)).w(px(5.)).cursor_col_resize()
+            .tooltip(crate::tip("Drag to resize the sidebar"))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| { this.drag_sidebar = true; cx.stop_propagation(); cx.notify(); }));
 
         // ---- viewer / editor ----
@@ -2014,6 +2095,7 @@ impl Render for Nib {
         let right = v_flex().relative().flex_1().min_w_0().h_full().child(editor)
             .when(term_open, |d| d.child(self.term_view(p, cx)))
             .when(term_open, |d| d.child(div().id("term-handle").absolute().left_0().right_0().bottom(px(self.term_h - 2.0)).h(px(5.)).cursor_row_resize()
+                .tooltip(crate::tip("Drag to resize the terminal"))
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| { this.term_drag = true; cx.stop_propagation(); cx.notify(); }))));
 
         // ---- modal dialogs: full-window scrim + centered card ----
@@ -2023,17 +2105,17 @@ impl Render for Nib {
                 .child(div().text_sm().text_color(p.fg).child(format!("Save changes to {name} before closing?")))
                 .child(div().text_xs().text_color(p.fg_dim).child("Your changes will be lost if you do not save them."))
                 .child(h_flex().gap_2().justify_end()
-                    .child(small_btn("cf-cancel", "Cancel", false, p).px_3().on_click(cx.listener(|this, _, _, cx| { this.confirm = None; cx.notify(); })))
-                    .child(small_btn("cf-discard", "Don't save", false, p).px_3().on_click(cx.listener(move |this, _, _, cx| { if let Some(i) = this.tab_ix(id) { this.close_tab(i, cx); } this.confirm = None; cx.notify(); })))
-                    .child(small_btn("cf-save", "Save", true, p).px_3().on_click(cx.listener(move |this, _, _, cx| { if let Some(i) = this.tab_ix(id) { this.save_and_close(i, cx); } else { this.confirm = None; cx.notify(); } }))))));
+                    .child(small_btn("cf-cancel", "Cancel", false, p).tooltip(crate::tip("Keep the tab open and go back to editing")).px_3().on_click(cx.listener(|this, _, _, cx| { this.confirm = None; cx.notify(); })))
+                    .child(small_btn("cf-discard", "Don't save", false, p).tooltip(crate::tip("Close the tab and throw away its unsaved changes")).px_3().on_click(cx.listener(move |this, _, _, cx| { if let Some(i) = this.tab_ix(id) { this.close_tab(i, cx); } this.confirm = None; cx.notify(); })))
+                    .child(small_btn("cf-save", "Save", true, p).tooltip(crate::tip("Save the file, then close the tab (Enter)")).px_3().on_click(cx.listener(move |this, _, _, cx| { if let Some(i) = this.tab_ix(id) { this.save_and_close(i, cx); } else { this.confirm = None; cx.notify(); } }))))));
         }
         if self.git_root.is_some() && self.git_trust.is_none() {
             modals.push(modal("trust-modal", 440., p, |c| c
                 .child(div().text_sm().text_color(p.fg).child("Trust this folder to run git?"))
                 .child(div().text_xs().text_color(p.fg_dim).child(format!("This folder is a git repository. Its settings can make git run programs on your computer. Only trust folders from a source you know. The choice is kept until {} is closed.", branding::APP_NAME)))
                 .child(h_flex().gap_2().justify_end()
-                    .child(small_btn("tr-no", "Not now", false, p).px_3().on_click(cx.listener(|this, _, _, cx| { this.git_trust = Some(false); cx.notify(); })))
-                    .child(small_btn("tr-yes", "Trust and use git", true, p).px_3().on_click(cx.listener(|this, _, _, cx| { this.git_trust = Some(true); this.refresh_git(cx); cx.notify(); }))))));
+                    .child(small_btn("tr-no", "Not now", false, p).tooltip(crate::tip("Do not run git for this folder; changes, diffs and blame stay off until Nib restarts")).px_3().on_click(cx.listener(|this, _, _, cx| { this.git_trust = Some(false); cx.notify(); })))
+                    .child(small_btn("tr-yes", "Trust and use git", true, p).tooltip(crate::tip("Allow git to run in this folder; its repository settings may start programs")).px_3().on_click(cx.listener(|this, _, _, cx| { this.git_trust = Some(true); this.refresh_git(cx); cx.notify(); }))))));
         }
         if let Some(m) = self.diff_confirm(p, cx) { modals.push(m); }
         if self.quit_confirm {
@@ -2042,18 +2124,18 @@ impl Render for Nib {
                 .child(div().text_sm().text_color(p.fg).child(format!("Save changes to {n} file{} before closing?", if n == 1 { "" } else { "s" })))
                 .child(div().text_xs().text_color(p.fg_dim).child("Your changes will be lost if you do not save them."))
                 .child(h_flex().gap_2().justify_end()
-                    .child(small_btn("q-cancel", "Cancel", false, p).px_3().on_click(cx.listener(|this, _, _, cx| { this.quit_confirm = false; cx.notify(); })))
-                    .child(small_btn("q-discard", "Don't save", false, p).px_3().on_click(cx.listener(|this, _, _, cx| { this.quit_confirm = false; cx.quit(); })))
-                    .child(small_btn("q-save", "Save all", true, p).px_3().on_click(cx.listener(|this, _, _, cx| this.quit_save_all(cx)))))));
+                    .child(small_btn("q-cancel", "Cancel", false, p).tooltip(crate::tip("Do not quit; go back to editing")).px_3().on_click(cx.listener(|this, _, _, cx| { this.quit_confirm = false; cx.notify(); })))
+                    .child(small_btn("q-discard", "Don't save", false, p).tooltip(crate::tip("Quit now and lose all unsaved changes")).px_3().on_click(cx.listener(|this, _, _, cx| { this.quit_confirm = false; cx.quit(); })))
+                    .child(small_btn("q-save", "Save all", true, p).tooltip(crate::tip("Save every file with unsaved changes, then quit (Enter)")).px_3().on_click(cx.listener(|this, _, _, cx| this.quit_save_all(cx)))))));
         }
         if let Some((id, close, name)) = self.conflict.and_then(|(id, c)| self.tab_ix(id).map(|i| (id, c, self.tabs[i].name.clone()))) {
             modals.push(modal("conflict-modal", 420., p, |c| c
                 .child(div().text_sm().text_color(p.fg).child(format!("{name} was changed on disk by another program")))
                 .child(div().text_xs().text_color(p.fg_dim).child("Overwrite it with your version, or reload the file from disk and lose your edits?"))
                 .child(h_flex().gap_2().justify_end()
-                    .child(small_btn("cx-cancel", "Cancel", false, p).px_3().on_click(cx.listener(|this, _, _, cx| { this.conflict = None; cx.notify(); })))
-                    .child(small_btn("cx-reload", "Reload from disk", false, p).px_3().on_click(cx.listener(move |this, _, _, cx| { this.conflict = None; if let Some(i) = this.tab_ix(id) { this.reload_tab(i, cx); if close { this.close_tab(i, cx); } } cx.notify(); })))
-                    .child(small_btn("cx-over", "Overwrite", true, p).px_3().on_click(cx.listener(move |this, _, _, cx| {
+                    .child(small_btn("cx-cancel", "Cancel", false, p).tooltip(crate::tip("Do nothing; the file stays changed on disk and unsaved here")).px_3().on_click(cx.listener(|this, _, _, cx| { this.conflict = None; cx.notify(); })))
+                    .child(small_btn("cx-reload", "Reload from disk", false, p).tooltip(crate::tip("Load the file from disk again and lose your unsaved edits")).px_3().on_click(cx.listener(move |this, _, _, cx| { this.conflict = None; if let Some(i) = this.tab_ix(id) { this.reload_tab(i, cx); if close { this.close_tab(i, cx); } } cx.notify(); })))
+                    .child(small_btn("cx-over", "Overwrite", true, p).tooltip(crate::tip("Write your version over the file on disk, replacing the other program's changes")).px_3().on_click(cx.listener(move |this, _, _, cx| {
                         this.conflict = None;
                         if let Some(i) = this.tab_ix(id) { if this.try_save(i, true) == Ok(true) && close { this.close_tab(i, cx); } }
                         cx.notify();
@@ -2061,11 +2143,11 @@ impl Render for Nib {
         }
 
         // ---- status bar ----
-        let item = |s: String| div().px_2().h(px(20.)).flex().items_center().rounded(px(theme::CTRL)).child(s);
+        let item = |id: ElementId, t: SharedString, s: String| div().id(id).px_2().h(px(20.)).flex().items_center().rounded(px(theme::CTRL)).when(!s.is_empty(), |d| d.tooltip(crate::tip(t.clone()))).child(s);
         let status = panel(p.side).h(px(STATUS_H)).flex_none().px_2().border_t_1().border_color(p.border).flex().items_center().justify_between().text_xs().text_color(p.status_fg)
-            .child(h_flex().gap_1().child(item(status_left)).when(ro, |d| d.child(item("Read-only (> 64 MB)".into()))).when(cli::share_running().is_some(), |d| d.child(item("Web: ON".into()))))
+            .child(h_flex().gap_1().child(item("sb-left".into(), "Status: the open file or folder path, or the last message".into(), status_left)).when(ro, |d| d.child(item("sb-ro".into(), "Files over 64 MB open read-only to keep Nib fast".into(), "Read-only (> 64 MB)".into()))).when(cli::share_running().is_some(), |d| d.child(item("sb-web".into(), "This folder is shared over the web; use File > Share over web to stop".into(), "Web: ON".into()))))
             .child(h_flex().gap_1()
-                .children(status_right.into_iter().map(|s| item(s)))
+                .children(status_right.into_iter().enumerate().map(|(ix, s)| { let t = status_tip(&s); item(("sb-r", ix).into(), t.into(), s) }))
                 .children(lang_label.map(|l| {
                     let b = self.lang_b.clone();
                     let on = self.lang_menu.is_some();
@@ -2077,8 +2159,8 @@ impl Render for Nib {
                         .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| { this.lang_toggle(cx); cx.stop_propagation(); }))
                         .child(l)
                 }))
-                .child(item(enc.into())).child(item(eol.into()))
-                .child(item(if self.mode.is_dark() { "Dark Modern".into() } else { "Light Modern".into() })));
+                .child(item("sb-enc".into(), "File encoding".into(), enc.into())).child(item("sb-eol".into(), "Line endings: CRLF is Windows style, LF is Unix style".into(), eol.into()))
+                .child(item("sb-theme".into(), "Current colour theme; change it with the sun/moon button or View > Theme".into(), if self.mode.is_dark() { "Dark Modern".into() } else { "Light Modern".into() })));
 
         let dlg = self.dialog_view(p, w.viewport_size().height.into(), cx);
         let colpop = self.col_menu.map(|at| self.col_popup(at, p, cx));
@@ -2088,9 +2170,18 @@ impl Render for Nib {
         let qpop = self.qs_popup(p, cx);
         let tabpop = self.tab_menu_popup(p, cx);
         let svpop = self.sv_menu_popup(p, cx);
-        v_flex().size_full().relative().track_focus(&self.focus).on_key_down(cx.listener(|this, ev, _w, cx| this.key(ev, cx)))
+        v_flex().size_full().relative().track_focus(&self.focus).on_key_down(cx.listener(|this, ev: &KeyDownEvent, w, cx| {
+                // Printable keys arrive again as text through the input handler (ime.rs); take them there only.
+                if Self::char_comes_as_text(ev) && this.focus.is_focused(w) { return; }
+                this.key(ev, cx)
+            }))
+            .child({
+                let (view, focus) = (cx.entity(), self.focus.clone());
+                canvas(|_, _, _| {}, move |b, _, w, cx| w.handle_input(&focus, ElementInputHandler::new(b, view), cx)).absolute().size_0()
+            })
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, w, cx| {
                 let had_edit = this.tedit.is_some();
+                this.ime_marked = 0;
                 this.sv_blur();
                 this.tedit_cancel();
                 if this.menu.take().is_some() | this.col_menu.take().is_some() | this.tmenu.take().is_some() | this.lang_menu.take().is_some() | this.qs.take().is_some() | this.pui.menu.take().is_some() | had_edit { cx.notify(); }
@@ -2153,22 +2244,22 @@ impl Nib {
             else { format!("{} of {}{}", f.cur.map(|c| c + 1).unwrap_or(0), f.matches.len(), if f.capped { "+" } else { "" }) };
         let err = f.err.is_some() || (!f.q.text.is_empty() && f.matches.is_empty() && !f.busy);
         let row1 = h_flex().gap_1().items_center()
-            .child(small_btn("f-exp", if f.replace { "▾" } else { "▸" }, false, p).on_click(cx.listener(|this, _, _, cx| { this.find.replace = !this.find.replace; cx.notify(); })))
-            .child(input_box(&f.q, self.find_active && f.focus == FF::Q, p, "Find").id("f-q")
+            .child(small_btn("f-exp", if f.replace { "▾" } else { "▸" }, false, p).tooltip(crate::tip(if f.replace { "Hide the Replace row" } else { "Show the Replace row (Ctrl+H)" })).on_click(cx.listener(|this, _, _, cx| { this.find.replace = !this.find.replace; cx.notify(); })))
+            .child(input_box(&f.q, self.find_active && f.focus == FF::Q, p, "Find").id("f-q").tooltip(crate::tip("Text to find in this file. Enter goes to the next match, Shift+Enter to the previous, Esc closes"))
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| { this.find_active = true; this.find.focus = FF::Q; cx.stop_propagation(); cx.notify(); })))
-            .child(small_btn("f-case", "Aa", o.case, p).on_click(cx.listener(|this, _, _, cx| { this.find.opts.case ^= true; this.opts_changed(cx); })))
-            .child(small_btn("f-word", "ab", o.word, p).on_click(cx.listener(|this, _, _, cx| { this.find.opts.word ^= true; this.opts_changed(cx); })))
-            .child(small_btn("f-re", ".*", o.regex, p).on_click(cx.listener(|this, _, _, cx| { this.find.opts.regex ^= true; this.opts_changed(cx); })))
+            .child(small_btn("f-case", "Aa", o.case, p).tooltip(crate::tip("Match case (Alt+C)")).on_click(cx.listener(|this, _, _, cx| { this.find.opts.case ^= true; this.opts_changed(cx); })))
+            .child(small_btn("f-word", "ab", o.word, p).tooltip(crate::tip("Match whole words only (Alt+W)")).on_click(cx.listener(|this, _, _, cx| { this.find.opts.word ^= true; this.opts_changed(cx); })))
+            .child(small_btn("f-re", ".*", o.regex, p).tooltip(crate::tip("Use a regular expression (Alt+R)")).on_click(cx.listener(|this, _, _, cx| { this.find.opts.regex ^= true; this.opts_changed(cx); })))
             .child(div().w(px(92.)).flex_none().text_xs().text_color(if err { rgba(0xf48771ff).into() } else { p.fg_dim }).truncate().child(count))
-            .child(small_btn("f-prev", "↑", false, p).on_click(cx.listener(|this, _, _, cx| this.find_step(false, cx))))
-            .child(small_btn("f-next", "↓", false, p).on_click(cx.listener(|this, _, _, cx| this.find_step(true, cx))))
-            .child(small_btn("f-x", "×", false, p).on_click(cx.listener(|this, _, _, cx| { this.find_open = false; this.find_active = false; cx.notify(); })));
+            .child(small_btn("f-prev", "↑", false, p).tooltip(crate::tip("Previous match (Shift+Enter, Shift+F3)")).on_click(cx.listener(|this, _, _, cx| this.find_step(false, cx))))
+            .child(small_btn("f-next", "↓", false, p).tooltip(crate::tip("Next match (Enter, F3)")).on_click(cx.listener(|this, _, _, cx| this.find_step(true, cx))))
+            .child(small_btn("f-x", "×", false, p).tooltip(crate::tip("Close the find bar (Esc)")).on_click(cx.listener(|this, _, _, cx| { this.find_open = false; this.find_active = false; cx.notify(); })));
         let row2 = f.replace.then(|| h_flex().gap_1().items_center().child(div().w(px(24.)).flex_none())
-            .child(input_box(&f.r, self.find_active && f.focus == FF::R, p, "Replace").id("f-r")
+            .child(input_box(&f.r, self.find_active && f.focus == FF::R, p, "Replace").id("f-r").tooltip(crate::tip("Replacement text. Enter replaces the current match, Ctrl+Enter replaces all"))
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| { this.find_active = true; this.find.focus = FF::R; cx.stop_propagation(); cx.notify(); })))
-            .child(small_btn("f-pc", "AB", o.preserve, p).on_click(cx.listener(|this, _, _, cx| { this.find.opts.preserve ^= true; cx.notify(); })))
-            .child(small_btn("f-rep", "Replace", false, p).px_2().on_click(cx.listener(|this, _, _, cx| this.replace_current(cx))))
-            .child(small_btn("f-all", "All", false, p).px_2().on_click(cx.listener(|this, _, _, cx| this.replace_all(cx)))));
+            .child(small_btn("f-pc", "AB", o.preserve, p).tooltip(crate::tip("Preserve case: keep the capitalisation of each match when replacing (Alt+P)")).on_click(cx.listener(|this, _, _, cx| { this.find.opts.preserve ^= true; cx.notify(); })))
+            .child(small_btn("f-rep", "Replace", false, p).tooltip(crate::tip("Replace the current match (Enter in the Replace box)")).px_2().on_click(cx.listener(|this, _, _, cx| this.replace_current(cx))))
+            .child(small_btn("f-all", "All", false, p).tooltip(crate::tip("Replace all matches in this file (Ctrl+Enter in the Replace box)")).px_2().on_click(cx.listener(|this, _, _, cx| this.replace_all(cx)))));
         div().absolute().top(px(8.)).right(px(18.)).w(px(540.)).p_2().rounded(px(RADIUS)).bg(p.panel).border_1().border_color(p.border)
             .flex().flex_col().gap_1().child(row1).children(row2)
             .children(f.notice.clone().map(|n| div().pl(px(28.)).text_xs().text_color(p.fg_dim).child(n)))
@@ -2185,7 +2276,7 @@ impl Nib {
             range.filter_map(|ix| {
                 let h = this.find.hits.get(ix)?;
                 let fname = h.rel.rsplit(['/', '\\']).next().unwrap_or(&h.rel).to_string();
-                Some(h_flex().id(("hit", ix)).w_full().h(px(42.)).mx_1().px_2().gap_2().items_center().rounded(px(theme::CTRL)).cursor_pointer().hover(|d| d.bg(p.hover))
+                Some(h_flex().id(("hit", ix)).w_full().h(px(42.)).mx_1().px_2().gap_2().items_center().rounded(px(theme::CTRL)).cursor_pointer().hover(|d| d.bg(p.hover)).tooltip(crate::tip(format!("{}:{} - click to open the match", h.rel, h.line + 1)))
                     .on_click(cx.listener(move |this, _, _, cx| this.open_hit(ix, cx)))
                     .child(icon_img(fileicons::file_id(&fname)))
                     .child(v_flex().flex_1().min_w_0().justify_center()
@@ -2196,12 +2287,12 @@ impl Nib {
         let verr = f.show_filters.then(|| self.filters().validate()).flatten();
         let filt = f.show_filters.then(|| {
             let lbl = |t: &'static str| div().text_xs().text_color(p.fg_dim).child(t);
-            let inp = |id: &'static str, b: &LineInput, ff: FF, ph: &'static str| input_box(b, self.find_active && f.focus == ff, p, ph).flex_none().w_full().id(id)
+            let inp = |id: &'static str, b: &LineInput, ff: FF, ph: &'static str, tp: &'static str| input_box(b, self.find_active && f.focus == ff, p, ph).flex_none().w_full().id(id).tooltip(crate::tip(tp))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| { this.find_active = true; this.find.focus = ff; cx.stop_propagation(); cx.notify(); }));
             v_flex().gap_1()
-                .child(lbl("files to include")).child(inp("fs-inc", &f.inc, FF::Inc, "e.g. *.ts, src/**"))
-                .child(lbl("files to exclude")).child(inp("fs-exc", &f.exc, FF::Exc, "e.g. *.log, dist"))
-                .child(h_flex().id("fs-ign").gap_2().items_center().h(px(22.)).cursor_pointer()
+                .child(lbl("files to include")).child(inp("fs-inc", &f.inc, FF::Inc, "e.g. *.ts, src/**", "Only search files matching these glob patterns, comma-separated: *.ts, src/**"))
+                .child(lbl("files to exclude")).child(inp("fs-exc", &f.exc, FF::Exc, "e.g. *.log, dist", "Skip files matching these glob patterns, comma-separated: *.log, dist"))
+                .child(h_flex().id("fs-ign").gap_2().items_center().h(px(22.)).cursor_pointer().tooltip(crate::tip("When on, skip files matched by .gitignore and the exclude settings; the choice is saved"))
                     .on_click(cx.listener(|this, _, _, cx| { this.find.use_ignore ^= true; this.save_settings(); cx.notify(); }))
                     .child(div().w(px(14.)).h(px(14.)).flex_none().flex().items_center().justify_center().rounded(px(3.)).border_1()
                         .border_color(if f.use_ignore { p.accent } else { p.fg_dim }).bg(if f.use_ignore { p.accent } else { gpui_kit::transparent_black() })
@@ -2211,13 +2302,13 @@ impl Nib {
         });
         v_flex().size_full().px_2().gap_2()
             .child(h_flex().gap_1().items_center()
-                .child(input_box(&f.q, self.find_active && f.focus == FF::Q, p, "Search in folder").id("fs-q")
+                .child(input_box(&f.q, self.find_active && f.focus == FF::Q, p, "Search in folder").id("fs-q").tooltip(crate::tip("Text to search for in every file of the open folder. Press Enter to run the search"))
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| { this.find_active = true; this.find.focus = FF::Q; cx.stop_propagation(); cx.notify(); })))
-                .child(small_btn("fs-case", "Aa", o.case, p).on_click(cx.listener(|this, _, _, cx| { this.find.opts.case ^= true; cx.notify(); })))
-                .child(small_btn("fs-word", "ab", o.word, p).on_click(cx.listener(|this, _, _, cx| { this.find.opts.word ^= true; cx.notify(); })))
-                .child(small_btn("fs-re", ".*", o.regex, p).on_click(cx.listener(|this, _, _, cx| { this.find.opts.regex ^= true; cx.notify(); }))))
+                .child(small_btn("fs-case", "Aa", o.case, p).tooltip(crate::tip("Match case (Alt+C)")).on_click(cx.listener(|this, _, _, cx| { this.find.opts.case ^= true; cx.notify(); })))
+                .child(small_btn("fs-word", "ab", o.word, p).tooltip(crate::tip("Match whole words only (Alt+W)")).on_click(cx.listener(|this, _, _, cx| { this.find.opts.word ^= true; cx.notify(); })))
+                .child(small_btn("fs-re", ".*", o.regex, p).tooltip(crate::tip("Use a regular expression (Alt+R)")).on_click(cx.listener(|this, _, _, cx| { this.find.opts.regex ^= true; cx.notify(); }))))
             .child(h_flex().justify_end().h(px(18.)).flex_none()
-                .child(small_btn("fs-more", "…", f.show_filters, p).h(px(18.)).on_click(cx.listener(|this, _, _, cx| {
+                .child(small_btn("fs-more", "…", f.show_filters, p).tooltip(crate::tip(if f.show_filters { "Hide the include/exclude filters" } else { "Show filters: which files to include or exclude" })).h(px(18.)).on_click(cx.listener(|this, _, _, cx| {
                     this.find.show_filters ^= true;
                     if !this.find.show_filters && matches!(this.find.focus, FF::Inc | FF::Exc) { this.find.focus = FF::Q; }
                     cx.notify();
