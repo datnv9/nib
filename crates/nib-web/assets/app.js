@@ -56,6 +56,10 @@
     'history': 'Commit history (git log)',
     'search': 'Search text in every file of the open folder',
     'compare files': 'Compare two files side by side',
+    'compare branches': 'Compare two branches or commits: what each side changed since they forked',
+    'open as page': 'Open this compare on its own page (the link can be shared or bookmarked)',
+    'left commit hash': 'Type a commit hash (at least 4 hex characters), then press Enter',
+    'right commit hash': 'Type a commit hash (at least 4 hex characters), then press Enter',
     'compare…': 'Compare this file with another file',
     'diff': 'Show the uncommitted changes of this file',
     'edit': 'Edit this file in the browser (needs write mode)',
@@ -1492,10 +1496,25 @@
       h('h1', { text: 'Changes' }),
       h('p', { class: 'note' }, h('strong', { text: d.branch || '(detached)' }), (d.ahead || d.behind) ? '  ↑' + (d.ahead || 0) + ' ↓' + (d.behind || 0) : '', '  ·  ', viewedCount),
       h('div', { class: 'bar' }, picker, h('a', { class: 'btn', href: HR.log(root) }, icon('clock'), 'History'),
+        h('a', { class: 'btn', href: HR.compareRef(root) }, icon('changes'), 'Compare branches'),
         S.features.compare !== false ? h('a', { class: 'btn', href: HR.compare('', '') }, 'Compare files') : null));
     const node = h('div', null, head);
     if (editOn()) node.append(commitBox(root, (d.staged || []).length));
-    if (!total) node.append(h('div', { class: 'card' }, 'Working tree clean. Nothing to review.'));
+    if (!total) {
+      node.append(h('div', { class: 'card' }, 'Working tree clean. Nothing to review.'));
+      // nothing local to review: compare two branches or commits right here
+      const br = await loadBranches(root);
+      if (br) {
+        const out = h('div');
+        const show = (base, head) => {
+          out.replaceChildren(h('p', { class: 'muted', role: 'status', text: 'Comparing…' }));
+          compareResults(root, br, base, head).then((n) => out.replaceChildren(h('div', { class: 'bar' }, h('a', { class: 'btn sm', href: HR.compareRef(root, { base, head }) }, 'Open as page')), n));
+        };
+        node.append(h('h2', { text: 'Compare branches or commits' }),
+          h('p', { class: 'note', text: 'Pick a branch, a recent commit or type a commit hash on each side.' }),
+          await comparePicker(root, br, br.current || 'HEAD', '', show), out);
+      }
+    }
     else node.append(diffControls(null), h('div', { class: 'bar' }, jump,
       h('button', { class: 'btn sm', type: 'button', onclick: expand(true) }, 'Expand all'), h('button', { class: 'btn sm', type: 'button', onclick: expand(false) }, 'Collapse all')), body);
     upd();
@@ -1578,21 +1597,43 @@
   function setCmpPick(v) { setPref('cmpPick', v); }
   // what differs between two branches / commits (or a commit and the working tree), as on the desktop Git tab:
   // "Only on <right>" (commits the right side has, since they forked) and "Only on <left>"; each file opens that diff
-  async function vCompareRef(rt) {
-    const root = rt.root || defRoot();
-    const br = (await loadBranches(root)) || { local: [], remote: [], current: '' };
-    const base = rt.q.get('base') || br.current || 'HEAD', head = rt.q.get('head') || '';
-    const known = new Set(br.local.concat(br.remote).map((b) => b.name));
-    const pick = (lbl, v, wt) => {
-      const s = branchSelect(lbl, br, v);
+  // recent commits of the checked-out branch, offered as compare sides next to the branches
+  async function recentCommits(root) { try { return (await api('/api/log', { root, n: 30 })).commits || []; } catch (e) { return []; } }
+  // Left / Right selects: branches, recent commits, "Commit hash…" (typed), and Working tree on the right;
+  // onPick(base, head) once both sides are set
+  async function comparePicker(root, br, base, head, onPick) {
+    const commits = await recentCommits(root);
+    const known = new Set(br.local.concat(br.remote).map((b) => b.name).concat(commits.map((c) => c.hash)));
+    const cut = (t) => (t.length > 48 ? t.slice(0, 47) + '…' : t);
+    const side = (lbl, aria, v, wt) => {
+      const s = branchSelect(aria, br, v);
       if (v && !known.has(v) && v !== 'worktree') s.prepend(h('option', { value: v, selected: true, text: sideName(v) }));
-      if (wt) s.append(h('option', { value: 'worktree', selected: v === 'worktree', text: 'Working tree' }));
-      return s;
+      if (!v) s.prepend(h('option', { value: '', selected: true, text: 'Choose…' }));
+      if (commits.length) s.append(h('optgroup', { label: 'Recent commits' }, commits.map((c) => h('option', { value: c.hash, selected: c.hash === v, text: c.short + ' ' + cut(c.subject || '') }))));
+      s.append(h('optgroup', { label: 'Other' }, wt ? h('option', { value: 'worktree', selected: v === 'worktree', text: 'Working tree' }) : null, h('option', { value: '?', text: 'Commit hash…' })));
+      const inp = h('input', { class: 'inp', placeholder: 'Commit hash', 'aria-label': lbl + ' commit hash', autocapitalize: 'off', autocomplete: 'off', spellcheck: 'false', size: 12, hidden: true });
+      return { s, inp, el: h('label', { class: 'cmps' }, h('span', { text: lbl }), s, inp) };
     };
-    const bs = pick('Base branch', base, false), hs = pick('Compare branch', head, true);
-    if (!head) hs.prepend(h('option', { value: '', selected: true, text: 'Choose a branch…' }));
-    const go = () => { if (bs.value && hs.value) location.hash = HR.compareRef(root, { base: bs.value, head: hs.value }); };
-    bs.addEventListener('change', go); hs.addEventListener('change', go);
+    const L = side('Left', 'Base branch', base, false), R = side('Right', 'Compare branch', head, true);
+    const val = (x) => (x.s.value === '?' ? x.inp.value.trim() : x.s.value);
+    const go = () => { const a = val(L), b = val(R); if (a && b && a !== '?' && b !== '?') onPick(a, b); };
+    for (const x of [L, R]) {
+      x.s.addEventListener('change', () => {
+        x.inp.hidden = x.s.value !== '?';
+        if (x.s.value === '?') { x.inp.focus(); return; }
+        go();
+      });
+      x.inp.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter') return;
+        e.preventDefault();
+        if (/^[0-9a-f]{4,64}$/i.test(x.inp.value.trim())) go(); else toast('Type a commit hash (4 to 40 hex characters)');
+      });
+    }
+    return h('div', { class: 'cmpp' }, L.el, R.el);
+  }
+  // what differs between two branches / commits (or a commit and the working tree), as on the desktop Git tab:
+  // "Only on <right>" (commits the right side has, since they forked) and "Only on <left>"; each file opens that diff
+  async function compareResults(root, br, base, head) {
     const out = h('div');
     const fileList = (d) => h('ul', { class: 'list' }, d.files.map((f) => h('li', null, h('a', { class: 'row', href: HR.diff(root, f.path, { base: d.base, head: d.head, mode: d.fork ? 'fork' : '' }) }, gitBadge(String(f.status || 'M').charAt(0)),
       h('span', { class: 't' }, h('span', { class: 'n', text: f.path })), statEl(f.additions || 0, f.deletions || 0)))));
@@ -1602,29 +1643,34 @@
       return h('details', { class: 'cmpg', open: n > 0 && n <= 12 }, h('summary', { title: tip }, h('span', { class: 'n', text: title }), h('span', { class: 'note', text: sub })),
         n ? fileList(d) : h('p', { class: 'note', text: 'Nothing here.' }));
     };
-    if (head) {
-      const L = sideName(base), R = sideName(head), q = (b, hd, mode) => api('/api/range', { root, base: b, head: hd, mode });
-      const bf = fullRef(br, base), hf = head === 'worktree' ? 'worktree' : fullRef(br, head);
-      try {
-        if (head === 'worktree') {
-          const d = await q(bf, 'worktree', '');
-          out.append(d.files.length ? group('Changed since ' + L, d, 'Files on disk now (committed or not) that differ from ' + L) : h('p', { class: 'note', role: 'status', text: 'The working tree matches ' + L + ': nothing differs.' }));
+    const L = sideName(base), R = sideName(head), q = (b, hd, mode) => api('/api/range', { root, base: b, head: hd, mode });
+    const bf = fullRef(br, base), hf = head === 'worktree' ? 'worktree' : fullRef(br, head);
+    try {
+      if (head === 'worktree') {
+        const d = await q(bf, 'worktree', '');
+        out.append(d.files.length ? group('Changed since ' + L, d, 'Files on disk now (committed or not) that differ from ' + L) : h('p', { class: 'note', role: 'status', text: 'The working tree matches ' + L + ': nothing differs.' }));
+      } else {
+        // both directions at once; the reverse list is unused when the two share no history or are the same commit
+        const [d, e] = await Promise.all([q(bf, hf, 'fork'), q(hf, bf, 'fork')]);
+        if (d.base === d.head) out.append(h('p', { class: 'note', role: 'status', text: 'Both point to the same commit: nothing differs.' }));
+        else if (d.fell) {
+          const a = await q(bf, hf, '');
+          out.append(h('p', { class: 'note', role: 'status', text: 'No common history' }), group('All differences (' + L + ' → ' + R + ')', a, 'These two share no history, so this lists every file that differs'));
         } else {
-          // both directions at once; the reverse list is unused when the two share no history or are the same commit
-          const [d, e] = await Promise.all([q(bf, hf, 'fork'), q(hf, bf, 'fork')]);
-          if (d.base === d.head) out.append(h('p', { class: 'note', role: 'status', text: 'Both point to the same commit: nothing differs.' }));
-          else if (d.fell) {
-            const a = await q(bf, hf, '');
-            out.append(h('p', { class: 'note', role: 'status', text: 'No common history' }), group('All differences (' + L + ' → ' + R + ')', a, 'These two share no history, so this lists every file that differs'));
-          } else {
-            out.append(group('Only on ' + R, d, 'What ' + R + ' changed since it forked from ' + L),
-              group('Only on ' + L, e, 'What ' + L + ' changed since it forked from ' + R));
-          }
+          out.append(group('Only on ' + R, d, 'What ' + R + ' changed since it forked from ' + L),
+            group('Only on ' + L, e, 'What ' + L + ' changed since it forked from ' + R));
         }
-      } catch (e) { out.append(errorCard(e)); }
-    }
+      }
+    } catch (e) { out.append(errorCard(e)); }
+    return out;
+  }
+  async function vCompareRef(rt) {
+    const root = rt.root || defRoot();
+    const br = (await loadBranches(root)) || { local: [], remote: [], current: '' };
+    const base = rt.q.get('base') || br.current || 'HEAD', head = rt.q.get('head') || '';
+    const picker = await comparePicker(root, br, base, head, (b, hd) => { location.hash = HR.compareRef(root, { base: b, head: hd }); });
     const node = h('div', null, h('h1', { text: 'Compare' }),
-      h('div', { class: 'bar' }, rootPicker(root, (r) => HR.compareRef(r)), h('label', { class: 'chk' }, 'Left ', bs), h('label', { class: 'chk' }, 'Right ', hs)), out);
+      h('div', { class: 'bar' }, rootPicker(root, (r) => HR.compareRef(r))), picker, head ? await compareResults(root, br, base, head) : null);
     return { node, crumbs: [{ label: rootName(root), href: HR.tree(root) }, { label: 'History', href: HR.log(root) }, { label: 'Compare' }], title: 'Compare' };
   }
   async function vCommit(rt) {
