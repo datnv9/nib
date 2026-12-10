@@ -2275,6 +2275,9 @@ fn small_btn(id: impl Into<ElementId>, label: &str, on: bool, p: Palette) -> Sta
 impl Render for Nib {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.focused_once { self.focused_once = true; w.focus(&self.focus, cx); }
+        // macOS: the platform may only veto Dock / logout Quit while something is unsaved (every edit or save repaints).
+        #[cfg(target_os = "macos")]
+        gpui_macos::set_quit_needs_confirm(self.tabs.iter().any(|t| matches!(&t.buf, Buf::Edit(e) if e.dirty())));
         if self.cw == 0.0 {
             let ts = cx.text_system();
             let fid = ts.resolve_font(&font(theme::mono_font()));
@@ -2822,7 +2825,11 @@ fn main() {
                 let weak = main_view.downgrade();
                 let mut acx = cx.to_async();
                 gpui_macos::on_should_terminate(Box::new(move || {
-                    let _ = weak.update(&mut acx, |this, cx| { cx.activate(true); this.request_quit(cx); });
+                    if weak.update(&mut acx, |this, cx| { cx.activate(true); this.request_quit(cx); }).is_err() {
+                        // The main view is gone: nothing left to ask about.
+                        let _ = acx.update(|cx| cx.quit());
+                        return;
+                    }
                     let _ = main_win.update(&mut acx, |_, window, _| window.activate_window());
                 }));
             }

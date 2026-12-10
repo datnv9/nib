@@ -42,7 +42,7 @@ pub(crate) use keyboard::*;
 pub(crate) use platform::*;
 pub(crate) use window::*;
 
-pub use platform::{MacPlatform, on_should_terminate}; // NIB PATCH: on_should_terminate
+pub use platform::{MacPlatform, on_should_terminate, set_quit_needs_confirm}; // NIB PATCH: on_should_terminate, set_quit_needs_confirm
 
 trait BoolExt {
     fn to_objc(self) -> Bool;

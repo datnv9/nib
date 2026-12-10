@@ -10,6 +10,9 @@ extern crate std;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
+use core::sync::atomic::{AtomicBool, Ordering};
+
+static WARNED: AtomicBool = AtomicBool::new(false);
 
 #[cfg(feature = "std")]
 use std::io::{self, Write};
@@ -114,7 +117,10 @@ pub fn compound_text_to_utf8(bytes: &[u8]) -> Result<String, DecodeError> {
     match compound_text_to_utf8_strict(bytes) {
         Ok(s) => Ok(s),
         Err(e) => {
-            log::warn!("compound text decode failed ({}), using lossy text", e);
+            // once per process: a preedit can arrive on every keystroke
+            if !WARNED.swap(true, Ordering::Relaxed) {
+                log::warn!("compound text decode failed ({}), using lossy text (further failures not logged)", e);
+            }
             Ok(lossy(bytes))
         }
     }
@@ -132,14 +138,23 @@ fn push_text(bytes: &[u8], out: &mut String) {
 }
 
 /// Best effort text for bytes the strict decoder rejects: escape sequences
-/// are skipped, each piece is valid UTF-8 as is, otherwise ISO 8859-1.
+/// are skipped. Inside an `ESC % G` segment the bytes are UTF-8 (invalid
+/// sequences become U+FFFD); elsewhere each piece is valid UTF-8 as is,
+/// otherwise ISO 8859-1.
 fn lossy(bytes: &[u8]) -> String {
     let mut out = String::new();
+    let mut utf8 = false;
     let mut i = 0;
     let mut start = 0;
     while i < bytes.len() {
         if bytes[i] == 0x1B {
-            push_text(&bytes[start..i], &mut out);
+            piece(&bytes[start..i], utf8, &mut out);
+            let esc = &bytes[i..];
+            if esc.starts_with(UTF8_START) {
+                utf8 = true;
+            } else if esc.starts_with(UTF8_END) || esc.starts_with(&[0x1B, 0x28, 0x42]) || esc.starts_with(&[0x1B, 0x2D, 0x41]) {
+                utf8 = false;
+            }
             i += 1;
             // intermediates 0x20..=0x2F, then one final byte
             while i < bytes.len() && (0x20..=0x2F).contains(&bytes[i]) {
@@ -151,8 +166,16 @@ fn lossy(bytes: &[u8]) -> String {
             i += 1;
         }
     }
-    push_text(&bytes[start..], &mut out);
+    piece(&bytes[start..], utf8, &mut out);
     out
+}
+
+fn piece(bytes: &[u8], utf8: bool, out: &mut String) {
+    if utf8 {
+        out.push_str(&String::from_utf8_lossy(bytes));
+    } else {
+        push_text(bytes, out);
+    }
 }
 
 /// Strict decoder: errors on anything it does not understand.
@@ -264,6 +287,17 @@ mod tests {
         let mut w = crate::utf8_to_compound_text("ế");
         w.push(234);
         assert_eq!(crate::compound_text_to_utf8(&w).unwrap(), "ế\u{ea}");
+    }
+
+    #[test]
+    fn lossy_keeps_utf8_inside_escape() {
+        // ESC % G, valid "ế" (E1 BA BF) then a stray 0xFF: the segment is not re-read as Latin-1
+        let b = [0x1B, 0x25, 0x47, 0xE1, 0xBA, 0xBF, 0xFF, b'a'];
+        assert!(crate::compound_text_to_utf8_strict(&b).is_err());
+        assert_eq!(crate::compound_text_to_utf8(&b).unwrap(), "ế\u{FFFD}a");
+        // unsupported escape inside the segment, then ESC % @ and Latin-1
+        let c = [0x1B, 0x25, 0x47, 0xE1, 0xBA, 0xBF, 0x1B, 0x7E, 0x1B, 0x25, 0x40, 234];
+        assert_eq!(crate::compound_text_to_utf8(&c).unwrap(), "ế\u{ea}");
     }
 
     #[test]

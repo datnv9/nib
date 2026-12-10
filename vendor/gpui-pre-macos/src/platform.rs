@@ -71,11 +71,23 @@ thread_local! {
     static SHOULD_TERMINATE: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
 }
 static TERMINATE_ALLOWED: AtomicBool = AtomicBool::new(false);
+// True once a handler was registered (stays true while the handler is taken out to run).
+static SHOULD_TERMINATE_REGISTERED: AtomicBool = AtomicBool::new(false);
+// Kept up to date by the app: true while something is unsaved. Only then is a terminate request vetoed.
+static QUIT_NEEDS_CONFIRM: AtomicBool = AtomicBool::new(false);
 
 /// Registers the handler run when the system asks the app to terminate (Dock Quit, logout, shutdown).
-/// Must be called on the main thread. The app then stays alive until it calls `App::quit()`.
+/// Must be called on the main thread. The app then stays alive until it calls `App::quit()`, but only
+/// while `set_quit_needs_confirm(true)` is in effect; otherwise the terminate request proceeds.
 pub fn on_should_terminate(callback: Box<dyn FnMut()>) {
     SHOULD_TERMINATE.with(|slot| *slot.borrow_mut() = Some(callback));
+    SHOULD_TERMINATE_REGISTERED.store(true, Ordering::SeqCst);
+}
+
+/// Tells the platform whether a terminate request must be vetoed (and the handler run): true = unsaved work.
+/// Cheap, callable from any thread.
+pub fn set_quit_needs_confirm(needs: bool) {
+    QUIT_NEEDS_CONFIRM.store(needs, Ordering::SeqCst);
 }
 
 #[ctor(unsafe)]
@@ -1459,8 +1471,12 @@ extern "C-unwind" fn should_handle_reopen(
 
 // NSApplicationTerminateCancel = 0, NSApplicationTerminateNow = 1 (NSUInteger enum).
 extern "C-unwind" fn should_terminate(_: &AnyObject, _: Sel, _: *mut AnyObject) -> usize {
-    let has_handler = SHOULD_TERMINATE.with(|slot| slot.borrow().is_some());
-    if TERMINATE_ALLOWED.load(Ordering::SeqCst) || !has_handler {
+    // Veto only when a handler is registered, a real quit is not in progress, and the app says something is unsaved.
+    // Nothing unsaved (the default) => NSTerminateNow, so logout / shutdown is never held up.
+    if TERMINATE_ALLOWED.load(Ordering::SeqCst)
+        || !SHOULD_TERMINATE_REGISTERED.load(Ordering::SeqCst)
+        || !QUIT_NEEDS_CONFIRM.load(Ordering::SeqCst)
+    {
         return 1;
     }
     unsafe {
@@ -1470,9 +1486,19 @@ extern "C-unwind" fn should_terminate(_: &AnyObject, _: Sel, _: *mut AnyObject) 
 
     extern "C" fn run_should_terminate(_: *mut c_void) {
         // Take the handler out while it runs so a re-entrant request cannot borrow it twice.
+        // REGISTERED stays true meanwhile, so a request arriving now is still cancelled.
         if let Some(mut callback) = SHOULD_TERMINATE.with(|slot| slot.borrow_mut().take()) {
-            callback();
-            SHOULD_TERMINATE.with(|slot| *slot.borrow_mut() = Some(callback));
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| callback()));
+            if result.is_err() {
+                log::error!("quit handler panicked; keeping the app alive");
+            }
+            // A handler registered from inside the call wins over the old one.
+            SHOULD_TERMINATE.with(|slot| {
+                let mut slot = slot.borrow_mut();
+                if slot.is_none() {
+                    *slot = Some(callback);
+                }
+            });
         }
     }
 }
