@@ -1,0 +1,48 @@
+name: macos-smoke
+
+# Runtime smoke test of Nib on a real macOS runner (not part of CI: only on port/** pushes and by hand).
+on:
+  push:
+    branches: ['port/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain (from rust-toolchain.toml)
+        run: rustup show
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: smoke
+      - name: Build (testhooks)
+        run: cargo build --release -p nib --features testhooks --locked
+      - name: Assemble Nib.app
+        run: |
+          plistver="$(sed -n 's/^version *= *"\(.*\)"/\1/p' crates/nib/Cargo.toml | head -1)"
+          app="$PWD/stage/Nib.app"
+          mkdir -p "$app/Contents/MacOS"
+          cp target/release/nib "$app/Contents/MacOS/nib"
+          sed "s/@VERSION@/$plistver/g" packaging/macos/Info.plist > "$app/Contents/Info.plist"
+          codesign --force --deep -s - "$app"
+          echo "NIB_APP=$app" >> "$GITHUB_ENV"
+      - name: Smoke
+        timeout-minutes: 25
+        run: bash packaging/macos/smoke.sh "$NIB_APP" "$PWD/smoke-out"
+      - name: Collect crash reports
+        if: always()
+        run: |
+          mkdir -p smoke-out/crash
+          cp ~/Library/Logs/DiagnosticReports/* smoke-out/crash/ 2>/dev/null || true
+          sw_vers > smoke-out/sw_vers.txt 2>&1 || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-smoke
+          path: smoke-out/
+          if-no-files-found: warn
