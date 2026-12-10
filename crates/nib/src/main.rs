@@ -472,6 +472,10 @@ impl Nib {
         if self.tabs.iter().any(|t| matches!(&t.buf, Buf::Edit(e) if e.dirty())) { self.quit_confirm = true; cx.notify(); false } else { true }
     }
 
+    /// Quit request that must ask about unsaved tabs first: Cmd+Q and (macOS) Dock / logout Quit.
+    #[cfg(target_os = "macos")]
+    fn request_quit(&mut self, cx: &mut Context<Self>) { if self.should_close(cx) { cx.quit(); } }
+
     fn quit_save_all(&mut self, cx: &mut Context<Self>) {
         self.quit_confirm = false;
         for i in 0..self.tabs.len() {
@@ -1340,7 +1344,8 @@ impl Nib {
                 "k" => { self.pui.chord = true; return; }
                 "left" | "right" if chord => { self.focus_step(if key == "left" { -1 } else { 1 }, cx); return; }
                 // macOS has no menu bar entry for Quit (Nib draws its own menus), so Cmd+Q is handled here.
-                "q" if cfg!(target_os = "macos") && !shift => { if self.should_close(cx) { cx.quit(); } return; }
+                #[cfg(target_os = "macos")]
+                "q" if !shift => { self.request_quit(cx); return; }
                 "w" => { let i = self.active; self.request_close(i, cx); return; }
                 _ => {}
             }
@@ -2761,9 +2766,9 @@ fn main() {
     let forced = if a.iter().any(|a| a == "--light") { Some(false) } else if a.iter().any(|a| a == "--dark") { Some(true) } else { st.dark };
     let mica = theme::detect_mica();
     let app = gpui_kit::application().with_assets(NibAssets);
-    // macOS: Quit from the Dock / logout only reaches applicationWillTerminate (no veto), so unsaved tabs could not be
-    // asked about; closing the last window goes through on_window_should_close and does ask. Explicit (the macOS
-    // default) would also leave a window-less app in the Dock.
+    // macOS: closing the last window goes through on_window_should_close and asks about unsaved tabs; Explicit (the macOS
+    // default) would also leave a window-less app in the Dock. Quit from the Dock / app menu / logout is vetoed by the
+    // vendored gpui-pre-macos (`on_should_terminate`, registered below) and runs the same prompt.
     #[cfg(target_os = "macos")]
     let app = app.with_quit_mode(QuitMode::LastWindowClosed);
     // macOS Open With / Finder double-click / drop on the Dock icon arrive as file:// URLs (Info.plist declares the types).
@@ -2783,7 +2788,7 @@ fn main() {
             ..gpui_kit::component::TitleBar::window_options()
         };
         #[allow(unused_variables)]
-        let (_, main_view) = gpui_kit::open_window(options, cx, move |window, cx| {
+        let (main_win, main_view) = gpui_kit::open_window(options, cx, move |window, cx| {
             window.set_window_title(&title);
             let mode = if forced.unwrap_or_else(|| Nib::system_dark(window)) { ThemeMode::Dark } else { ThemeMode::Light };
             theme::apply(mode, Some(window), cx);
@@ -2812,6 +2817,15 @@ fn main() {
         }).expect("window");
         #[cfg(target_os = "macos")]
         {
+            // Dock / app-menu / logout Quit: the platform cancels it and calls this; ask about unsaved tabs, then quit for real.
+            {
+                let weak = main_view.downgrade();
+                let mut acx = cx.to_async();
+                gpui_macos::on_should_terminate(Box::new(move || {
+                    let _ = weak.update(&mut acx, |this, cx| { cx.activate(true); this.request_quit(cx); });
+                    let _ = main_win.update(&mut acx, |_, window, _| window.activate_window());
+                }));
+            }
             let weak = main_view.downgrade();
             cx.spawn(async move |cx| {
                 while let Ok(urls) = url_rx.recv().await {

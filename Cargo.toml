@@ -20,3 +20,5 @@ opt-level = "z"
 gpui-pre-windows = { path = "vendor/gpui-pre-windows" }
 # ibus over XIM crashed on plain Latin-1 preedit text, see vendor/xim-ctext/PATCHED.md
 xim-ctext = { path = "vendor/xim-ctext" }
+# macOS Dock/logout Quit could not be vetoed (unsaved tabs), see vendor/gpui-pre-macos/PATCHED.md
+gpui-pre-macos = { path = "vendor/gpui-pre-macos" }
