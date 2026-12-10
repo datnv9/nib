@@ -18,3 +18,5 @@ opt-level = "z"
 # Local fix for the caption-button hit test, see vendor/gpui-pre-windows/PATCHED.md
 [patch.crates-io]
 gpui-pre-windows = { path = "vendor/gpui-pre-windows" }
+# ibus over XIM crashed on plain Latin-1 preedit text, see vendor/xim-ctext/PATCHED.md
+xim-ctext = { path = "vendor/xim-ctext" }
