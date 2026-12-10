@@ -49,7 +49,7 @@ flowchart LR
 
 - UI thread: GPUI rendering and input only.
 - Background executor: line indexing (rayon, 8 MB chunks), search, git, blame, SQLite, directory reads. Results come back through channels to the UI.
-- Terminal: wakes on pty events only; idle CPU is zero.
+- Terminal: wakes on pty events only; idle CPU is zero. `Nib.terms` is a flat list; each `TermPanel` has a `group` (= tab), and terminals of the active group are drawn side by side (`term_new(dir, split)`, `term_close_id`, hooks `tnew tsplit tswitch tcount tright`).
 - Web server: one accept thread plus a thread per connection (1 MB stack, per-IP cap, one request per connection).
 - WebView2: created lazily on first HTML or Mermaid use.
 

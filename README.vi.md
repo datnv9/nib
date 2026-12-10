@@ -60,6 +60,7 @@ Xem trước
 
 Terminal
 - Terminal tích hợp (ConPTY, Ctrl+`), chỉ thức khi có output; "Open in Integrated Terminal" từ menu thư mục.
+- Nhiều terminal: tab (`+`, Ctrl+Shift+`, Ctrl+Tab để chuyển) và chia pane cạnh nhau trong một tab (`◫`, Ctrl+Shift+5). Bấm vào pane để chọn. Chuột phải sao chép phần đang chọn, không có thì dán (cũng Ctrl+Shift+C / Ctrl+Shift+V, Shift+Insert).
 
 Tích hợp Windows
 - Chuột phải: "Open with Nib" cho file, "Open folder in Nib" cho thư mục (menu cấp cao nhất của Windows 11, có menu cổ điển dự phòng).
@@ -84,6 +85,7 @@ Web view (cho agent và điện thoại)
 | Ctrl+1, 2, 3 | Focus pane 1, 2, 3 |
 | Ctrl+K rồi Ctrl+Trái / Phải | Focus pane trước / sau |
 | Ctrl+` | Hiện / ẩn terminal |
+| Ctrl+Shift+` / Ctrl+Shift+5 | Tab terminal mới / chia terminal |
 | Ctrl+A, C, X, V, Z, Y (Ctrl+Shift+Z) | Chọn hết, copy, cắt, dán, undo, redo |
 | F2 / Del (trong cây) | Đổi tên / xóa |
 | Alt+F, E, V, G, T, H | Mở menu File, Edit, View, Git, Terminal, Help |

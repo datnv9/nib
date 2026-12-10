@@ -60,6 +60,7 @@ Previews
 
 Terminal
 - Integrated terminal panel (ConPTY, Ctrl+`), wakes only on output; "Open in Integrated Terminal" from the folder menu.
+- Several terminals: tabs (`+`, Ctrl+Shift+`, Ctrl+Tab to cycle) and split panes side by side in one tab (`◫`, Ctrl+Shift+5). Click a pane to focus it. Right-click copies the selection, or pastes when nothing is selected (also Ctrl+Shift+C / Ctrl+Shift+V, Shift+Insert).
 
 Windows integration
 - Right-click "Open with Nib" on files and "Open folder in Nib" on folders (Windows 11 top-level menu, classic menu fallback).
@@ -84,6 +85,7 @@ Web view (for agents and phones)
 | Ctrl+1, 2, 3 | Focus pane 1, 2, 3 |
 | Ctrl+K then Ctrl+Left / Right | Focus previous / next pane |
 | Ctrl+` | Show / hide terminal |
+| Ctrl+Shift+` / Ctrl+Shift+5 | New terminal tab / split the terminal |
 | Ctrl+A, C, X, V, Z, Y (Ctrl+Shift+Z) | Select all, copy, cut, paste, undo, redo |
 | F2 / Del (in the tree) | Rename / delete |
 | Alt+F, E, V, G, T, H | Open the File, Edit, View, Git, Terminal, Help menu |

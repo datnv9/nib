@@ -58,7 +58,7 @@ const ICON_PNG: &[u8] = include_bytes!("../../../assets/icon/app-44.png");
 #[derive(Clone, Copy, PartialEq)]
 enum Act {
     Sep, Off, OpenFile, OpenFolder, CloseTab, Save, SaveAll, Quit, Find, Replace, FindInFiles, Goto, QuickOpen,
-    CompareFiles, CompareActive, TermToggle, BlameInline, BlameGutter, Col(u8), SplitRight, JoinPane, FocusNext, Theme(Option<bool>), GitChanges, GitRefresh, Install, Remove, Purge, GetGit, About, Share, PathToggle, Assoc,
+    CompareFiles, CompareActive, TermToggle, TermNew, TermSplit, BlameInline, BlameGutter, Col(u8), SplitRight, JoinPane, FocusNext, Theme(Option<bool>), GitChanges, GitRefresh, Install, Remove, Purge, GetGit, About, Share, PathToggle, Assoc,
 }
 
 #[derive(Clone)]
@@ -244,7 +244,8 @@ struct Nib {
     /// The "Git is not installed" dialog was shown once this session (not again on every refresh).
     git_offered: bool,
     sel_change: Option<(String, git::Kind)>,
-    term: Option<term::TermPanel>,
+    terms: Vec<term::TermPanel>,
+    term_act: usize,
     term_open: bool,
     term_focus: bool,
     term_h: f32,
@@ -253,7 +254,6 @@ struct Nib {
     term_seq: u64,
     tcw: f32,
     vp_w: f32,
-    term_bounds: Rc<Cell<Bounds<Pixels>>>,
     saved: sys::Settings,
     vp_h: f32,
     theme_touched: bool,
@@ -337,7 +337,7 @@ impl Nib {
             },
             find_open: false, side_search: false, find_active: false, confirm: None, quit_confirm: false, conflict: None, tab_seq: 0,
             side_changes: false, gv: Default::default(), git_root: None, git_trust: None, git_op_err: None, changes: vec![], sel_dir: Default::default(), deco: Default::default(), dots: Default::default(), ch_coll: 0, crows: vec![], changes_scroll: UniformListScrollHandle::new(), git_busy: false, git_again: false, git_err: None, git_offered: false, sel_change: None,
-            term: None, term_open: false, term_focus: false, term_h: 260.0, term_drag: false, term_sel: false, term_seq: 0, tcw: 7.8, vp_w: 0.0, term_bounds: Rc::new(Cell::new(Bounds::default())),
+            terms: Vec::new(), term_act: 0, term_open: false, term_focus: false, term_h: 260.0, term_drag: false, term_sel: false, term_seq: 0, tcw: 7.8, vp_w: 0.0,
             pref: saved.dark, saved: saved.clone(), vp_h: 0.0, theme_touched: false, menu: None, menu_b: (0..MENUS.len()).map(|_| Rc::new(Cell::new(Bounds::default()))).collect(), dialog: None,
             icon: Arc::new(Image::from_bytes(ImageFormat::Png, ICON_PNG.to_vec())), last_title: String::new(), purged: false,
             blame_inline: saved.blame_inline, blame_gutter: saved.blame_gutter, diff_full: saved.diff_full, bcard: None, bhover: None, bpos: Point::default(), bseq: 0, bclose_seq: 0, bcard_hover: false, bmsgs: Default::default(),
@@ -1315,8 +1315,10 @@ impl Nib {
         if self.qs.is_some() { self.qs_key(ev, cx); return; }
         if self.gv.picker && self.gv.pick_focus && self.side_changes { self.gv_pick_key(ev, cx); return; }
         if self.tedit.is_some() { self.tedit_key(ev, cx); return; }
+        if (key == "`" || key == "~") && ctrl && ev.keystroke.modifiers.shift { self.term_new(None, false, cx); return; }
+        if key == "5" && ctrl && ev.keystroke.modifiers.shift && !self.terms.is_empty() { self.term_new(None, true, cx); return; }
         if key == "`" && ctrl { self.term_toggle(cx); return; }
-        if self.term_open && self.term_focus && self.term.is_some() { self.term_key(ev, cx); return; }
+        if self.term_open && self.term_focus && !self.terms.is_empty() { self.term_key(ev, cx); return; }
         if self.sv_key(ev, cx) { return; }
         if ctrl {
             match key {
@@ -1804,7 +1806,7 @@ This can take a few seconds.")));
                 ("Split Editor Right", "Ctrl+\\", Act::SplitRight, false), ("Close Pane / Join", "", Act::JoinPane, self.panes.len() < 2), ("Focus Next Pane", "Ctrl+K Ctrl+→", Act::FocusNext, self.panes.len() < 2)],
             3 => vec![("Show Changes", "", Act::GitChanges, false), ("Refresh", "", Act::GitRefresh, false), ("", "", Act::Sep, false),
                 ("Toggle line blame (inline)", "", Act::BlameInline, self.blame_inline), ("Toggle blame gutter", "", Act::BlameGutter, self.blame_gutter)],
-            4 => vec![(if self.term_open { "Hide Terminal" } else { "Show Terminal" }, "Ctrl+`", Act::TermToggle, false)],
+            4 => vec![(if self.term_open { "Hide Terminal" } else { "Show Terminal" }, "Ctrl+`", Act::TermToggle, false), ("New Terminal", "Ctrl+Shift+`", Act::TermNew, false), ("Split Terminal", "Ctrl+Shift+5", Act::TermSplit, !self.term_open || self.terms.is_empty())],
             _ => vec![("Install right-click menu", "", Act::Install, false), ("Remove right-click menu", "", Act::Remove, false),
                 (if cli::path_on_cached() { "Remove from PATH" } else { "Add to PATH" }, "", Act::PathToggle, cli::path_on_cached()), ("Default Editor for Code Files…", "", Act::Assoc, assoc::registered()), ("Delete all data…", "", Act::Purge, false), ("", "", Act::Sep, false),
                 ("About", "", Act::About, false)].into_iter().chain(nib_web::gitbin::find().is_none().then_some(("Get Git…", "", Act::GetGit, false))).collect(),
@@ -1835,6 +1837,8 @@ This can take a few seconds.")));
             Act::Goto => self.goto = Some(String::new()),
             Act::QuickOpen => self.qs_toggle(cx),
             Act::TermToggle => self.term_toggle(cx),
+            Act::TermNew => self.term_new(None, false, cx),
+            Act::TermSplit => self.term_new(None, true, cx),
             Act::Theme(p) => self.set_pref(p, w, cx),
             Act::GitChanges => { if self.git_root.is_some() { self.side_changes = true; self.find_active = false; self.refresh_git(cx); } }
             Act::GitRefresh => self.refresh_git(cx),
@@ -2188,6 +2192,8 @@ fn menu_tip(label: &str) -> &'static str {
         "Toggle blame gutter" => "Show or hide git blame for every line beside the line numbers",
         "Hide Terminal" => "Hide the built-in terminal panel (Ctrl+`)",
         "Show Terminal" => "Show the built-in terminal panel (Ctrl+`)",
+        "Split Terminal" => "Add a terminal pane beside the active one (Ctrl+Shift+5)",
+        "New Terminal" => "Open another terminal tab in the panel (Ctrl+Shift+`)",
         "Install right-click menu" => "Add Open with Nib to the Explorer right-click menu",
         "Remove right-click menu" => "Remove the Nib entry from the Explorer right-click menu",
         "Add to PATH" => "Add Nib's folder to your user PATH so the nib command works in any terminal",
@@ -2387,7 +2393,7 @@ impl Render for Nib {
         let ro = matches!(tab.map(|t| &t.buf), Some(Buf::Map(d)) if d.size > EDIT_LIMIT);
         let confirm = self.confirm.and_then(|id| self.tab_ix(id).map(|i| (id, self.tabs[i].name.clone())));
 
-        let term_open = self.term_open && self.term.is_some();
+        let term_open = self.term_open && !self.terms.is_empty();
         let right = v_flex().relative().flex_1().min_w_0().h_full().child(editor)
             .when(term_open, |d| d.child(self.term_view(p, cx)))
             .when(term_open, |d| d.child(div().id("term-handle").absolute().left_0().right_0().bottom(px(self.term_h - 2.0)).h(px(5.)).cursor_row_resize()
