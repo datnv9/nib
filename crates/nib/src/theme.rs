@@ -147,7 +147,7 @@ fn paint(t: &mut ThemeColor, p: &Palette, dark: bool) {
     t.table = p.panel; t.table_even = p.panel; t.table_head = p.panel; t.table_hover = p.hover; t.table_row_border = p.border;
     t.group_box = p.panel;
     // VS Code diff colours (the diff component tints rows with success/danger at 12%)
-    t.success = c(0x2ea043); t.danger = c(0xf85149);
+    t.success = c(0x2ea043); t.danger = c(0xf85149); t.danger_foreground = white;
 }
 
 /// Switch mode and apply Nib colours, fonts and rounding globally.

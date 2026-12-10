@@ -12,3 +12,7 @@ strip = "symbols"
 # The shell handler dll must stay tiny (~200 KB).
 [profile.release.package.nib-shell]
 opt-level = "z"
+
+# Local fix for the caption-button hit test, see vendor/gpui-pre-windows/PATCHED.md
+[patch.crates-io]
+gpui-pre-windows = { path = "vendor/gpui-pre-windows" }
