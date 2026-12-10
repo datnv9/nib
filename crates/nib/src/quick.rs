@@ -124,7 +124,7 @@ impl Nib {
         let n = items.len();
         match k.key.as_str() {
             "escape" => self.qs = None,
-            "p" if k.modifiers.control && !k.modifiers.alt => self.qs = None,
+            "p" if crate::cmd(&k.modifiers) => self.qs = None,
             "enter" => {
                 let it = self.qs.as_ref().and_then(|q| items.get(q.sel.min(n.saturating_sub(1))).cloned());
                 if let Some(it) = it { self.qs_pick(it, cx); }

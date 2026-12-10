@@ -12,6 +12,7 @@ use std::sync::Mutex;
 pub const DIR_NAME: &str = "nib-git";
 /// Pinned MinGit release (git-for-windows/git v2.56.1.windows.2).
 pub const MINGIT_VERSION: &str = "2.56.1.2";
+#[cfg(any(windows, test))]
 const MINGIT_TAG: &str = "v2.56.1.windows.2";
 /// (arch, asset name, sha256, size in bytes)
 const MINGIT: [(&str, &str, &str, u64); 2] = [
@@ -45,7 +46,7 @@ fn on_path() -> Option<PathBuf> {
     let me = exe_dir();
     std::env::split_paths(&std::env::var_os("PATH")?)
         .filter(|d| d.is_absolute())
-        .filter(|d| cwd.as_deref().map(|c| !same_dir(d, c)).unwrap_or(true) && !same_dir(d, &me))
+        .filter(|d| cwd.as_deref().map(|c| !same_dir(d, c)).unwrap_or(true) && !(cfg!(windows) && same_dir(d, &me)))
         .map(|d| d.join(exe_name()))
         .find(|p| p.is_file())
 }
@@ -126,7 +127,12 @@ pub fn describe() -> String {
 }
 
 /// Hint printed wherever git is missing.
+#[cfg(windows)]
 pub const MISSING_HINT: &str = "git is not installed: run `nib setup git` (downloads portable Git next to nib.exe, about 50 MB)";
+#[cfg(target_os = "macos")]
+pub const MISSING_HINT: &str = "git is not installed: run `xcode-select --install` or `brew install git`, then try again";
+#[cfg(all(unix, not(target_os = "macos")))]
+pub const MISSING_HINT: &str = "git is not installed: install it with your package manager (`sudo apt install git`, `sudo dnf install git`, `sudo pacman -S git`), then try again";
 
 fn asset() -> Option<(&'static str, &'static str, u64)> {
     MINGIT.iter().find(|a| a.0 == std::env::consts::ARCH).map(|a| (a.1, a.2, a.3))
@@ -248,7 +254,7 @@ pub fn download_mingit(say: &dyn Fn(&str)) -> Result<PathBuf, String> {
 
 #[cfg(not(windows))]
 pub fn download_mingit(_say: &dyn Fn(&str)) -> Result<PathBuf, String> {
-    Err("install git with your package manager (portable Git is downloaded on Windows only)".into())
+    Err(format!("{} (portable Git is downloaded on Windows only)", MISSING_HINT.trim_start_matches("git is not installed: ")))
 }
 
 /// Fallback: Git for Windows through winget (system-wide; Windows asks for admin). Returns git.exe.

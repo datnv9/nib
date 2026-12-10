@@ -1,6 +1,8 @@
 [workspace]
 members = ["crates/nib", "crates/nib-shell", "crates/nib-sqlite", "crates/nib-md", "crates/nib-web", "crates/nib-hl"]
 resolver = "2"
+# nib-shell is a Windows-only crate (shell handler dll): not part of default builds/tests.
+default-members = ["crates/nib", "crates/nib-sqlite", "crates/nib-md", "crates/nib-web", "crates/nib-hl"]
 
 [profile.release]
 opt-level = 3

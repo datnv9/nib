@@ -106,6 +106,17 @@ cargo build --release --workspace
 
 Toolchain được ghim trong `rust-toolchain.toml`. Kết quả: `target\release\nib.exe`.
 
+## Linux / macOS
+
+Bản phát hành còn có `nib-<version>-linux-x64.tar.gz` (`nib`, `nib-web`, `nib.desktop`, `nib.png`) và cho macOS: `nib-<version>-macos-arm64-app.zip` / `macos-x64-app.zip` (`Nib.app`) cùng file `.tar.gz` chứa binary. Đối chiếu từng file với `.sha256`.
+
+- Linux: giải nén, chạy `./nib`. `nib --associate` ghi `~/.local/share/applications/nib.desktop` (và icon) rồi đặt Nib làm editor mặc định qua `xdg-mime`; `nib uninstall` hoàn tác. Cần git trong PATH (`nib setup git` in lệnh cài). Để build cần: `build-essential pkg-config clang cmake libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev libwayland-dev libfontconfig-dev libfreetype-dev libssl-dev libzstd-dev` (tên gói Ubuntu/Debian), rồi `cargo build --release -p nib -p nib-web`.
+- macOS: giải nén `Nib.app` và kéo vào Applications. Bản build chưa ký, chưa notarize: lần đầu bấm chuột phải > Open, hoặc `xattr -dr com.apple.quarantine Nib.app`. Cài đặt và dữ liệu nằm ở `~/Library/Application Support/Nib`. Build từ mã nguồn: `cargo build --release -p nib -p nib-web`.
+- Phím tắt: trên macOS dùng Cmd thay cho Ctrl ở các bảng trên (Cmd+Q thoát). Terminal vẫn dùng Ctrl thật.
+- Không có ngoài Windows: menu chuột phải của Explorer, Add to PATH (tự đặt `nib` vào PATH), xem trước HTML/Mermaid nhúng trong app (HTML mở bằng trình duyệt; Mermaid hiện ghi chú). Editor mặc định: Linux qua `nib --associate`; macOS dùng Finder > Get Info > Open with > Change All.
+- Xoá file đưa vào thùng rác qua `gio trash` / `trash-put` (Linux) hoặc Finder (macOS); không có công cụ nào thì Nib từ chối, không xoá vĩnh viễn.
+- Bản macOS tác giả chưa chạy thử; chỉ do GitHub Actions build và kiểm thử.
+
 ## Quy trình review
 
 1. Chờ agent xong. Mở dự án trong Nib (chuột phải thư mục, hoặc `nib .`).
@@ -162,7 +173,7 @@ MIT, xem [LICENSE](LICENSE). Tài sản của bên thứ ba giữ giấy phép r
 
 ## Hạn chế đã biết
 
-- Chỉ Windows 10/11 x64. Không có bản macOS hay Linux.
+- Mục tiêu chính là Windows 10/11 x64. Có bản Linux (x86_64) và macOS (xem "Linux / macOS"); macOS chưa kiểm tay.
 - Chưa có trình cài đặt, chưa ký số; bản phát hành là zip portable kèm checksum SHA256. Xem mục "Packaging gaps" trong [docs/install.md](docs/install.md). Exe chưa ký có thể bị SmartScreen cảnh báo.
 - Mục chuột phải cấp cao nhất của Windows 11 cần bật Developer Mode (không cần admin, không cần chứng chỉ). Nếu không, hoặc trên Windows 10, Nib dùng menu cổ điển (nằm trong "Show more options" ở Windows 11).
 - Xem trước HTML và Mermaid trong app cần WebView2 Runtime. Thiếu thì chỉ các preview đó báo không dùng được; phần còn lại vẫn chạy.

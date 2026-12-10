@@ -22,6 +22,7 @@ const HEAD: f32 = 28.0;
 const PADX: f32 = 8.0;
 const PADY: f32 = 4.0;
 
+#[cfg(windows)]
 #[link(name = "kernel32")]
 extern "system" { fn SetConsoleCtrlHandler(handler: *const (), add: i32) -> i32; }
 
@@ -60,12 +61,30 @@ pub struct TermPanel {
     cols: usize,
     lines: usize,
     pub shell: String,
+    #[cfg_attr(not(windows), allow(dead_code))] // only the Windows job object uses it
     job: isize,
     dead: bool,
     scroll_acc: f32,
 }
 
+/// Unix: $SHELL when it is an absolute path to a file, else /bin/zsh (macOS) or /bin/sh.
+#[cfg(not(windows))]
+fn default_shell() -> (PathBuf, Vec<String>) {
+    let env = std::env::var_os("SHELL").map(PathBuf::from).filter(|p| p.is_absolute() && p.is_file());
+    let fallback = if cfg!(target_os = "macos") { "/bin/zsh" } else { "/bin/sh" };
+    // macOS: a login shell, so /usr/libexec/path_helper and Homebrew's PATH (set in the profile) load as in Terminal.app.
+    let args = if cfg!(target_os = "macos") { vec!["-l".to_string()] } else { vec![] };
+    (env.unwrap_or_else(|| PathBuf::from(fallback)), args)
+}
+
+/// A GUI app has no TERM/COLORTERM of its own; without them shells and TUIs fall back to a dumb terminal.
+#[cfg(not(windows))]
+fn unix_env() -> std::collections::HashMap<String, String> {
+    [("TERM", "xterm-256color"), ("COLORTERM", "truecolor")].into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+}
+
 /// Absolute path of the shell (resolved by us: no CWD / exe-dir lookup) and its args.
+#[cfg(windows)]
 fn default_shell() -> (PathBuf, Vec<String>) {
     if let Some(p) = crate::sys::find_exe("pwsh.exe") { return (p, vec!["-NoLogo".into()]); }
     let ps = crate::sys::sys32().join(r"WindowsPowerShell\v1.0\powershell.exe");
@@ -74,6 +93,7 @@ fn default_shell() -> (PathBuf, Vec<String>) {
 }
 
 // Job object with kill-on-close: the whole shell tree dies with the job, no PID reuse races.
+#[cfg(windows)]
 extern "system" {
     fn CreateJobObjectW(attrs: *const u8, name: *const u16) -> isize;
     fn SetInformationJobObject(job: isize, class: i32, info: *const u8, len: u32) -> i32;
@@ -83,6 +103,7 @@ extern "system" {
     fn TerminateJobObject(job: isize, code: u32) -> i32;
 }
 
+#[cfg(windows)]
 fn job_for(pid: u32) -> isize {
     unsafe {
         let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
@@ -100,6 +121,10 @@ fn job_for(pid: u32) -> isize {
     }
 }
 
+/// No job objects on Unix: the child is a session leader, so its process group is the whole shell tree.
+#[cfg(not(windows))]
+fn job_for(_pid: u32) -> isize { 0 }
+
 impl TermPanel {
     pub fn spawn(cwd: Option<&Path>, cols: usize, lines: usize, cw: f32, id: u64, group: u64) -> Result<Self, String> {
         let (tx, rx) = async_channel::unbounded();
@@ -110,13 +135,21 @@ impl TermPanel {
         let term = Arc::new(FairMutex::new(Term::new(Config::default(), &size, proxy.clone())));
         let (shp, args) = default_shell();
         let sh = shp.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        // Program is not quoted by alacritty: quote the absolute path ourselves.
-        let opts = Options { shell: Some(Shell::new(format!("\"{}\"", shp.display()), args)), working_directory: cwd.map(|p| p.to_path_buf()), drain_on_exit: true, env: Default::default(), escape_args: false };
+        // Windows: the program is not quoted by alacritty, so quote the absolute path ourselves. Unix: plain path (execvp).
+        let prog = if cfg!(windows) { format!("\"{}\"", shp.display()) } else { shp.display().to_string() };
+        #[cfg(windows)]
+        let opts = Options { shell: Some(Shell::new(prog, args)), working_directory: cwd.map(|p| p.to_path_buf()), drain_on_exit: true, env: Default::default(), escape_args: false };
+        #[cfg(not(windows))]
+        let opts = Options { shell: Some(Shell::new(prog, args)), working_directory: cwd.map(|p| p.to_path_buf()), drain_on_exit: true, env: unix_env() };
         let ws = WindowSize { num_lines: lines as u16, num_cols: cols as u16, cell_width: cw as u16, cell_height: LH as u16 };
         // A parent that ignored Ctrl+C would pass that on to the shell and make ^C a no-op; re-enable it.
+        #[cfg(windows)]
         unsafe { SetConsoleCtrlHandler(std::ptr::null(), 0); }
         let pty = tty::new(&opts, ws, id).map_err(|e| e.to_string())?;
+        #[cfg(windows)]
         let pid = pty.child_watcher().pid().map(|p| p.get()).unwrap_or(0);
+        #[cfg(not(windows))]
+        let pid = pty.child().id();
         let job = if pid != 0 { job_for(pid) } else { 0 };
         let el = EventLoop::new(term.clone(), proxy, pty, opts.drain_on_exit, false).map_err(|e| e.to_string())?;
         let _ = sender.set(el.channel());
@@ -140,12 +173,23 @@ impl TermPanel {
         if let Some(s) = self.sender.get() { let _ = s.send(Msg::Shutdown); }
         if self.dead || self.pid == 0 { return; }
         self.dead = true;
+        #[cfg(not(windows))]
+        {
+            extern "C" { fn kill(pid: i32, sig: i32) -> i32; }
+            // SIGKILL the process group (pgid == pid for a session leader); the child itself if that group is gone.
+            let pid = self.pid as i32;
+            unsafe { if kill(-pid, 9) != 0 { kill(pid, 9); } }
+            let _ = wait;
+        }
+        #[cfg(windows)]
         if self.job != 0 {
             unsafe { TerminateJobObject(self.job, 1); CloseHandle(self.job); }
             self.job = 0;
             return;
         }
+        #[cfg(windows)]
         // Fallback when the job could not be created: taskkill by absolute path.
+        {
         let pid = self.pid.to_string();
         let run = move || {
             use std::os::windows::process::CommandExt;
@@ -153,6 +197,7 @@ impl TermPanel {
                 .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
         };
         if wait { run(); } else { std::thread::spawn(run); }
+        }
     }
 
     pub fn selection_text(&self) -> Option<String> { self.term.lock().selection_to_string().filter(|s| !s.is_empty()) }
@@ -429,6 +474,14 @@ impl Nib {
         let Some(p) = self.cur_term() else { return };
         let k = &ev.keystroke;
         let m = &k.modifiers;
+        // macOS: Cmd+C copies the selection, Cmd+V pastes (Ctrl+C stays the interrupt byte).
+        if cfg!(target_os = "macos") && m.platform && !m.control && !m.alt && !m.shift {
+            match k.key.as_str() {
+                "c" => { if let Some(s) = p.selection_text() { cx.write_to_clipboard(ClipboardItem::new_string(s)); p.clear_selection(); cx.notify(); } return; }
+                "v" => { if let Some(s) = cx.read_from_clipboard().and_then(|c| c.text()) { p.paste(&s); cx.notify(); } return; }
+                _ => {}
+            }
+        }
         if m.control && m.shift && !m.alt {
             match k.key.as_str() {
                 "c" => { if let Some(s) = p.selection_text() { cx.write_to_clipboard(ClipboardItem::new_string(s)); } return; }

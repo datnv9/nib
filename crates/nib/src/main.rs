@@ -29,6 +29,10 @@ mod sys;
 mod term;
 mod theme;
 mod treeops;
+#[cfg(windows)]
+mod webview;
+#[cfg(not(windows))]
+#[path = "webview_stub.rs"]
 mod webview;
 
 use std::{cell::Cell, path::PathBuf, rc::Rc, sync::{atomic::{AtomicBool, Ordering}, Arc}};
@@ -1205,7 +1209,8 @@ impl Nib {
     fn find_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
         let key = k.key.as_str();
-        let (ctrl, shift, alt) = (k.modifiers.control, k.modifiers.shift, k.modifiers.alt);
+        let ctrl = if cfg!(target_os = "macos") { k.modifiers.platform } else { k.modifiers.control };
+        let (shift, alt) = (k.modifiers.shift, k.modifiers.alt);
         let folder = self.side_search && !self.find_open;
         if alt {
             match key {
@@ -1263,7 +1268,9 @@ impl Nib {
         let k = &ev.keystroke;
         let key = k.key.as_str();
         let m = &k.modifiers;
-        let (ctrl, shift) = (m.control && !m.alt, m.shift);
+        let (ctrl, shift) = (cmd(m), m.shift);
+        let rctrl = m.control && !m.alt;
+        let word = if cfg!(target_os = "macos") { m.alt } else { ctrl };
         let chord = std::mem::take(&mut self.pui.chord);
         if let Some(d) = &self.dialog {
             // Enter never confirms a destructive dialog (Cancel is the default); confirm by click only.
@@ -1315,9 +1322,9 @@ impl Nib {
         if self.qs.is_some() { self.qs_key(ev, cx); return; }
         if self.gv.picker && self.gv.pick_focus && self.side_changes { self.gv_pick_key(ev, cx); return; }
         if self.tedit.is_some() { self.tedit_key(ev, cx); return; }
-        if (key == "`" || key == "~") && ctrl && ev.keystroke.modifiers.shift { self.term_new(None, false, cx); return; }
-        if key == "5" && ctrl && ev.keystroke.modifiers.shift && !self.terms.is_empty() { self.term_new(None, true, cx); return; }
-        if key == "`" && ctrl { self.term_toggle(cx); return; }
+        if (key == "`" || key == "~") && rctrl && ev.keystroke.modifiers.shift { self.term_new(None, false, cx); return; }
+        if key == "5" && rctrl && ev.keystroke.modifiers.shift && !self.terms.is_empty() { self.term_new(None, true, cx); return; }
+        if key == "`" && rctrl { self.term_toggle(cx); return; }
         if self.term_open && self.term_focus && !self.terms.is_empty() { self.term_key(ev, cx); return; }
         if self.sv_key(ev, cx) { return; }
         if ctrl {
@@ -1332,6 +1339,8 @@ impl Nib {
                 "1" | "2" | "3" => { let n = key.parse::<usize>().unwrap_or(1) - 1; self.focus_pane(n, cx); return; }
                 "k" => { self.pui.chord = true; return; }
                 "left" | "right" if chord => { self.focus_step(if key == "left" { -1 } else { 1 }, cx); return; }
+                // macOS has no menu bar entry for Quit (Nib draws its own menus), so Cmd+Q is handled here.
+                "q" if cfg!(target_os = "macos") && !shift => { if self.should_close(cx) { cx.quit(); } return; }
                 "w" => { let i = self.active; self.request_close(i, cx); return; }
                 _ => {}
             }
@@ -1372,11 +1381,11 @@ impl Nib {
             }
         }
         match key {
-            "left" | "right" | "up" | "down" | "home" | "end" | "pageup" | "pagedown" => self.move_key(key, ctrl, shift, cx),
+            "left" | "right" | "up" | "down" | "home" | "end" | "pageup" | "pagedown" => self.move_key(key, word, shift, cx),
             "enter" => self.newline(cx),
             "tab" => self.tab_key(cx),
-            "backspace" => self.delete(true, ctrl, cx),
-            "delete" => self.delete(false, ctrl, cx),
+            "backspace" => self.delete(true, word, cx),
+            "delete" => self.delete(false, word, cx),
             "escape" => {}
             _ => {
                 if (m.control && !m.alt) || m.platform { return; }
@@ -1690,7 +1699,8 @@ This can take a few seconds.")));
     fn pick(&mut self, folder: bool, cx: &mut Context<Self>) {
         let rx = cx.prompt_for_paths(PathPromptOptions { files: !folder, directories: folder, multiple: !folder, prompt: None });
         cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(ps))) = rx.await {
+            let r = rx.await; if let Ok(Err(e)) = &r { let m = e.to_string(); this.update(cx, |t, cx| { t.dialog = Some(Dialog::Msg("Open".into(), format!("The file chooser is not available: {m}"))); cx.notify(); }).ok(); }
+            if let Ok(Ok(Some(ps))) = r {
                 this.update(cx, |t, cx| { for p in ps { if folder { t.open_folder(p, cx) } else { t.open_file(p, cx) } } }).ok();
             }
         }).detach();
@@ -1807,9 +1817,16 @@ This can take a few seconds.")));
             3 => vec![("Show Changes", "", Act::GitChanges, false), ("Refresh", "", Act::GitRefresh, false), ("", "", Act::Sep, false),
                 ("Toggle line blame (inline)", "", Act::BlameInline, self.blame_inline), ("Toggle blame gutter", "", Act::BlameGutter, self.blame_gutter)],
             4 => vec![(if self.term_open { "Hide Terminal" } else { "Show Terminal" }, "Ctrl+`", Act::TermToggle, false), ("New Terminal", "Ctrl+Shift+`", Act::TermNew, false), ("Split Terminal", "Ctrl+Shift+5", Act::TermSplit, !self.term_open || self.terms.is_empty())],
-            _ => vec![("Install right-click menu", "", Act::Install, false), ("Remove right-click menu", "", Act::Remove, false),
-                (if cli::path_on_cached() { "Remove from PATH" } else { "Add to PATH" }, "", Act::PathToggle, cli::path_on_cached()), ("Default Editor for Code Files…", "", Act::Assoc, assoc::registered()), ("Delete all data…", "", Act::Purge, false), ("", "", Act::Sep, false),
-                ("About", "", Act::About, false)].into_iter().chain(nib_web::gitbin::find().is_none().then_some(("Get Git…", "", Act::GetGit, false))).collect(),
+            _ => {
+                let win = cfg!(windows);
+                let mut v: Vec<(&'static str, &'static str, Act, bool)> = Vec::new();
+                if win { v.push(("Install right-click menu", "", Act::Install, false)); v.push(("Remove right-click menu", "", Act::Remove, false)); }
+                if win { v.push((if cli::path_on_cached() { "Remove from PATH" } else { "Add to PATH" }, "", Act::PathToggle, cli::path_on_cached())); }
+                if !cfg!(target_os = "macos") { v.push(("Default Editor for Code Files…", "", Act::Assoc, assoc::registered())); }
+                v.push(("Delete all data…", "", Act::Purge, false)); v.push(("", "", Act::Sep, false)); v.push(("About", "", Act::About, false));
+                if nib_web::gitbin::find().is_none() { v.push(("Get Git…", "", Act::GetGit, false)); }
+                v
+            }
         }
     }
 
@@ -1898,7 +1915,7 @@ This can take a few seconds.")));
                     .when(off, |d| d.text_color(p.fg_dim.opacity(0.6)))
                     .when(!off, |d| d.cursor_pointer().hover(|d| d.bg(p.hover)).active(|d| d.bg(p.border)).on_click(cx.listener(move |t, _, w, cx| t.do_act(act, w, cx))))
                     .child(h_flex().gap_2().child(div().w(px(12.)).child(if checked { "✓" } else { "" })).child(label))
-                    .child(div().text_xs().text_color(p.fg_dim).child(hint))
+                    .child(div().text_xs().text_color(p.fg_dim).child(keys(hint)))
                     .into_any_element()
             }));
         // two absolute siblings wrapped in a zero-size host so the caller still gets one Div
@@ -2060,8 +2077,8 @@ This can take a few seconds.")));
             Dialog::Purge => (format!("Delete all {} data?", branding::APP_NAME), format!("This removes the right-click menu, the PATH entry, the file types, every {} setting and log, running web shares and the portable Git {} downloaded. Only the program file stays. It cannot be undone.", branding::APP_NAME, branding::APP_NAME), 1),
             Dialog::GetGit => ("Git is not installed".to_string(), format!("{} needs git for changes, diffs, blame and commits.\nDownload portable Git: official MinGit {} (about {} MB) from github.com, SHA-256 checked, unpacked to {}. Nothing is installed system-wide; \"Delete all data\" removes it.\nInstall with winget: Git for Windows for the whole computer (Windows asks for admin rights). Also used when the download fails.",
                 branding::APP_NAME, nib_web::gitbin::MINGIT_VERSION, nib_web::gitbin::download_mb(), nib_web::gitbin::install_target().map(|p| p.display().to_string()).unwrap_or_else(|e| e)), 7),
-            Dialog::Trash(path, is_dir, dirty) => (format!("Move '{}' to the Recycle Bin?", name_of(path)),
-                format!("{}\nYou can restore it from the Recycle Bin.{}", if *is_dir { "The folder and everything in it will be moved." } else { "The file will be moved." },
+            Dialog::Trash(path, is_dir, dirty) => (format!("Move '{}' to the {}?", name_of(path), fsys::TRASH),
+                format!("{}\nYou can restore it from the {}.{}", if *is_dir { "The folder and everything in it will be moved." } else { "The file will be moved." }, fsys::TRASH,
                     if *dirty > 0 { format!("\n{dirty} open tab{} with unsaved changes will be closed and those changes lost.", if *dirty == 1 { "" } else { "s" }) } else { String::new() }), 4),
             Dialog::ReplaceAll(n, f, t) => (format!("Replace {n} match{} in {f} file{}?", if *n == 1 { "" } else { "es" }, if *f == 1 { "" } else { "s" }),
                 format!("Every match listed will be replaced with '{}'.
@@ -2077,7 +2094,7 @@ This can take a few seconds.")));
         } else if mode == 8 {
             let (reg, blocked) = match &self.dialog { Some(Dialog::Assoc(_, r, b)) => (*r, *b), _ => (false, false) };
             if reg { row = row.child(small_btn("dl-unassoc", "Undo", false, p).tooltip(crate::tip("Remove the file-type associations Nib registered and restore the previous defaults")).px_3().on_click(cx.listener(|t, _, _, cx| { t.dialog = None; t.assoc_job(true, cx); cx.notify(); }))); }
-            if blocked { row = row.child(small_btn("dl-settings", "Open Windows Settings", false, p).tooltip(crate::tip("Open Windows Settings > Default apps to finish choosing Nib")).px_3().on_click(cx.listener(|t, _, _, cx| { if !assoc::open_settings() { t.dialog = Some(Dialog::Msg("Default editor".into(), "Could not open Windows Settings.".into())); } cx.notify(); }))); }
+            if blocked { row = row.child(small_btn("dl-settings", &format!("Open {}", fsys::SETTINGS), false, p).tooltip(crate::tip(format!("Open {} > Default apps to finish choosing Nib", fsys::SETTINGS))).px_3().on_click(cx.listener(|t, _, _, cx| { if !assoc::open_settings() { t.dialog = Some(Dialog::Msg("Default editor".into(), format!("Could not open {}.", fsys::SETTINGS))); } cx.notify(); }))); }
             row = row.child(small_btn("dl-ok", "OK", true, p).tooltip(crate::tip("Close this message")).px_3().on_click(cx.listener(|t, _, _, cx| { t.dialog = None; cx.notify(); })));
         } else if mode == 7 {
             row = row.child(small_btn("dl-cancel", "Cancel", false, p).tooltip(crate::tip("Close this dialog and do nothing")).px_3().on_click(cx.listener(|t, _, _, cx| { t.dialog = None; cx.notify(); })))
@@ -2085,7 +2102,7 @@ This can take a few seconds.")));
                 .child(small_btn("dl-ok", "Download portable Git", true, p).tooltip(crate::tip("Download MinGit from github.com (SHA-256 checked) next to Nib; nothing is installed system-wide")).px_3().on_click(cx.listener(|t, _, _, cx| { t.get_git(false, cx); cx.notify(); })));
         } else if mode != 0 {
             row = row.child(small_btn("dl-cancel", "Cancel", false, p).tooltip(crate::tip("Close this dialog and do nothing")).px_3().on_click(cx.listener(|t, _, _, cx| { t.dialog = None; cx.notify(); })))
-                .child(small_btn("dl-ok", match mode { 1 => "Delete all data", 4 => "Move to Recycle Bin", 5 => "Open", 6 => "Run scripts", 9 => "Replace all", _ => "Discard" }, true, p).tooltip(crate::tip(match mode { 1 => "Remove every Nib setting, log, menu entry and PATH entry; cannot be undone", 4 => "Move it to the Recycle Bin; you can restore it from there", 5 => "Open the link in your default browser", 6 => "Run this page's JavaScript in an isolated sandbox", 9 => "Replace every listed match now; open tabs are edited undoably, other files are rewritten on disk", _ => "Discard the changes to this file; cannot be undone" })).px_3().on_click(cx.listener(|t, _, _, cx| {
+                .child(small_btn("dl-ok", match mode { 1 => "Delete all data", 4 => fsys::TRASH_BTN, 5 => "Open", 6 => "Run scripts", 9 => "Replace all", _ => "Discard" }, true, p).tooltip(crate::tip(match mode { 1 => "Remove every Nib setting, log, menu entry and PATH entry; cannot be undone", 4 => fsys::TRASH_BTN_TIP, 5 => "Open the link in your default browser", 6 => "Run this page's JavaScript in an isolated sandbox", 9 => "Replace every listed match now; open tabs are edited undoably, other files are rewritten on disk", _ => "Discard the changes to this file; cannot be undone" })).px_3().on_click(cx.listener(|t, _, _, cx| {
                     match t.dialog.clone() { Some(Dialog::ReplaceAll(..)) => { t.dialog = None; t.confirm_replace_all(cx); } Some(Dialog::Scripts(id)) => { t.dialog = None; t.wv_set_scripts(id, true, cx); } Some(Dialog::Link(u)) => { t.dialog = None; if !preview::open_url(&u) { t.dialog = Some(Dialog::Msg("Open link".into(), "Could not open the link.".into())); } } Some(Dialog::Discard(p, k)) => { t.dialog = None; t.discard_file(&p, k, cx); } Some(Dialog::Trash(p, ..)) => { t.dialog = None; t.trash_run(p, cx); } _ => t.do_purge() }
                     cx.notify();
                 })));
@@ -2102,13 +2119,17 @@ This can take a few seconds.")));
 }
 
 // ---------------- small UI helpers ----------------
+/// Width of the caption buttons at the right of the title bar that a modal leaves free: Windows 3 x 46 px (native),
+/// Linux 3 x 34 px (drawn by the title bar when the window is client-decorated), macOS none (traffic lights are on the left).
+const CAPTION_W: f32 = if cfg!(windows) { 138. } else if cfg!(target_os = "macos") { 0. } else { 102. };
+
 /// Full-window modal: dim scrim over everything (caption buttons stay reachable), centered rounded card.
 pub(crate) fn modal(id: &'static str, width: f32, p: Palette, f: impl FnOnce(Div) -> Div) -> Stateful<Div> {
     let dim = rgba(0x00000066);
     div().id(id).absolute().inset_0()
-        // Title-bar strip: occluded so tabs/menus can't be clicked; the native caption buttons (3 x 46 px) stay free.
-        .child(div().id((id, 2usize)).absolute().top_0().left_0().right(px(138.)).h(px(34.)).occlude().bg(dim))
-        .child(div().absolute().top_0().right_0().w(px(138.)).h(px(34.)).bg(dim))
+        // Title-bar strip: occluded so tabs/menus can't be clicked; the caption buttons (CAPTION_W) stay free.
+        .child(div().id((id, 2usize)).absolute().top_0().left_0().right(px(CAPTION_W)).h(px(34.)).occlude().bg(dim))
+        .child(div().absolute().top_0().right_0().w(px(CAPTION_W)).h(px(34.)).bg(dim))
         .child(div().id((id, 1usize)).absolute().top(px(34.)).left_0().right_0().bottom_0().occlude().flex().items_center().justify_center().bg(dim)
             .child(f(v_flex().w(px(width)).p_4().gap_3().rounded(px(theme::RADIUS + 4.0)).bg(p.panel).border_1().border_color(p.border).shadow_lg())))
 }
@@ -2176,7 +2197,7 @@ fn menu_tip(label: &str) -> &'static str {
         "Find in Files" => "Search every file of the open folder (Ctrl+Shift+F)",
         "Go to Tab / File…" => "Jump to an open tab or any file by name (Ctrl+P)",
         "Go to Line…" => "Jump to a line number in the active file (Ctrl+G)",
-        "Theme: System" => "Follow the Windows light or dark setting",
+        "Theme: System" => fsys::THEME_SYSTEM_TIP,
         "Theme: Light" => "Always use the light theme",
         "Theme: Dark" => "Always use the dark theme",
         "Column: Size" => "Show or hide the Size column in the file tree",
@@ -2207,11 +2228,20 @@ fn menu_tip(label: &str) -> &'static str {
 }
 
 /// Plain text tooltip.
+/// The shortcut modifier: Cmd on macOS, Ctrl elsewhere (the terminal keeps real Ctrl).
+pub(crate) fn cmd(m: &Modifiers) -> bool { if cfg!(target_os = "macos") { m.platform } else { m.control && !m.alt } }
+
+/// Shortcut text for the platform: "Ctrl+" becomes "Cmd+" on macOS.
+/// Terminal shortcuts (backtick, Ctrl+Shift+5) keep the real Ctrl key on macOS, so their hints stay "Ctrl+".
+pub(crate) fn keys(s: &str) -> String {
+    if cfg!(target_os = "macos") && !s.contains('`') && !s.contains("Ctrl+Shift+5") { s.replace("Ctrl+", "Cmd+") } else { s.to_string() }
+}
+
 struct Tip(SharedString);
 
 /// Tooltip builder for `.tooltip(tip("..."))` on any element with an `.id(..)`.
 pub(crate) fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
-    let text: SharedString = text.into();
+    let text: SharedString = keys(&text.into()).into();
     move |_, cx| cx.new(|_| Tip(text.clone())).into()
 }
 impl Render for Tip {
@@ -2678,6 +2708,14 @@ impl Nib {
     }
 }
 
+/// Linux only, testhooks builds: NIB_DECORATIONS=client forces the in-window title bar buttons (a compositor that grants
+/// server-side decorations, or a plain X11 WM, would otherwise draw its own). Normal builds leave the choice to the platform.
+fn forced_decorations() -> Option<WindowDecorations> {
+    #[cfg(all(feature = "testhooks", target_os = "linux"))]
+    if std::env::var("NIB_DECORATIONS").as_deref() == Ok("client") { return Some(WindowDecorations::Client); }
+    None
+}
+
 fn main() {
     let a: Vec<String> = args_lossy();
     if cli::is_cli_args(&a) { std::process::exit(cli::run(&a)); }
@@ -2722,15 +2760,30 @@ fn main() {
     let st = sys::Settings::load();
     let forced = if a.iter().any(|a| a == "--light") { Some(false) } else if a.iter().any(|a| a == "--dark") { Some(true) } else { st.dark };
     let mica = theme::detect_mica();
-    gpui_kit::application().with_assets(NibAssets).run(move |cx| {
+    let app = gpui_kit::application().with_assets(NibAssets);
+    // macOS: Quit from the Dock / logout only reaches applicationWillTerminate (no veto), so unsaved tabs could not be
+    // asked about; closing the last window goes through on_window_should_close and does ask. Explicit (the macOS
+    // default) would also leave a window-less app in the Dock.
+    #[cfg(target_os = "macos")]
+    let app = app.with_quit_mode(QuitMode::LastWindowClosed);
+    // macOS Open With / Finder double-click / drop on the Dock icon arrive as file:// URLs (Info.plist declares the types).
+    #[cfg(target_os = "macos")]
+    let url_rx = {
+        let (tx, rx) = async_channel::unbounded::<Vec<String>>();
+        app.on_open_urls(move |urls| { let _ = tx.send_blocking(urls); });
+        rx
+    };
+    app.run(move |cx| {
         gpui_kit::init(cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::centered(None, size(px(st.w), px(st.h)), cx)),
             window_background: if mica { WindowBackgroundAppearance::MicaBackdrop } else { WindowBackgroundAppearance::Opaque },
             window_min_size: Some(size(px(480.), px(320.))),
+            window_decorations: forced_decorations(),
             ..gpui_kit::component::TitleBar::window_options()
         };
-        gpui_kit::open_window(options, cx, move |window, cx| {
+        #[allow(unused_variables)]
+        let (_, main_view) = gpui_kit::open_window(options, cx, move |window, cx| {
             window.set_window_title(&title);
             let mode = if forced.unwrap_or_else(|| Nib::system_dark(window)) { ThemeMode::Dark } else { ThemeMode::Light };
             theme::apply(mode, Some(window), cx);
@@ -2757,6 +2810,20 @@ fn main() {
             window.focus(&fh, cx);
             view
         }).expect("window");
+        #[cfg(target_os = "macos")]
+        {
+            let weak = main_view.downgrade();
+            cx.spawn(async move |cx| {
+                while let Ok(urls) = url_rx.recv().await {
+                    let _ = weak.update(cx, |this, cx| {
+                        for p in urls.iter().filter_map(|u| sys::file_url_path(u)) {
+                            if p.is_dir() { this.open_folder(p, cx); } else if p.is_file() { this.open_file(p, cx); }
+                        }
+                        cx.activate(true);
+                    });
+                }
+            }).detach();
+        }
         cx.activate(true);
     });
 }

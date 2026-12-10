@@ -352,7 +352,9 @@ fn paths_escape_git_secret_and_links_refused() {
     if c.dir.join("sub/jx").exists() {
         let r = c.post("/api/save", r#"{"path":"sub/jx/o.txt","content":"pwned","expect_hash":"x"}"#);
         assert_eq!(r.status, 403, "{}", r.text());
-        assert_eq!(c.post("/api/stage", r#"{"paths":["sub/jx/o.txt"]}"#).status, 403);
+        // 403 inside a repo; 400 "not a git repository" when the temp folder has no parent repo (this folder's .git is a stub)
+        let s = c.post("/api/stage", r#"{"paths":["sub/jx/o.txt"]}"#).status;
+        assert!(s == 403 || s == 400, "{s}");
         assert_eq!(c.get("/api/edit/read?root=r0&path=sub/jx/o.txt").status, 403);
         assert_eq!(std::fs::read_to_string(outside.join("o.txt")).unwrap(), "outside-secret");
     } else {

@@ -90,9 +90,19 @@ fn buf_ver(b: &Buf) -> u64 { match b { Buf::Edit(e) => e.version + 1, _ => 0 } }
 
 // ---------------- shell open (single argument, validated) ----------------
 
+#[cfg(windows)]
 #[link(name = "shell32")]
 extern "system" { fn ShellExecuteW(hwnd: isize, op: *const u16, file: *const u16, params: *const u16, dir: *const u16, show: i32) -> isize; }
 
+/// Unix: xdg-open (Linux) / open (macOS), resolved on PATH by us, the target as one argument (never an option).
+#[cfg(not(windows))]
+fn shell_open(target: &str) -> bool {
+    if target.contains('\0') || target.starts_with('-') { return false; }
+    let Some(exe) = crate::sys::find_exe(if cfg!(target_os = "macos") { "open" } else { "xdg-open" }) else { return false };
+    std::process::Command::new(exe).arg(target).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().is_ok()
+}
+
+#[cfg(windows)]
 fn shell_open(target: &str) -> bool {
     use std::os::windows::ffi::OsStrExt;
     let w = |s: &str| -> Vec<u16> { std::ffi::OsStr::new(s).encode_wide().chain(Some(0)).collect() };

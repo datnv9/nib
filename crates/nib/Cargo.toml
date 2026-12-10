@@ -37,5 +37,5 @@ grammar-csharp = ["nib-hl/grammar-csharp"]
 # Hidden test hooks (--script=..., --goto=..., --selftest-git). Off in release; build with `--features testhooks` for UI/E2E tests.
 testhooks = []
 
-[build-dependencies]
+[target.'cfg(windows)'.build-dependencies]
 embed-resource = "3"

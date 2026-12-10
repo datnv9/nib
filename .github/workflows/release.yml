@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   windows:
@@ -39,11 +39,127 @@ jobs:
           path: |
             dist/*.zip
             dist/*.sha256
-      - name: Publish GitHub release (tags only)
-        if: github.ref_type == 'tag'
+
+  linux:
+    # Oldest runner on purpose: the binary links the build host's glibc, so 22.04 (2.35) runs on more distributions.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain (from rust-toolchain.toml)
+        run: rustup show
+      - uses: Swatinem/rust-cache@v2
+      - name: Build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config clang cmake libxkbcommon-dev libxkbcommon-x11-dev \
+            libxcb1-dev libx11-xcb-dev libwayland-dev libfontconfig-dev libfreetype-dev libssl-dev libzstd-dev
+      - name: Build
+        run: cargo build --release -p nib -p nib-web --locked
+      - name: Package
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then ver="$GITHUB_REF_NAME"; else ver="dev-${GITHUB_SHA:0:7}"; fi
+          name="nib-$ver-linux-x64"
+          mkdir -p "dist/$name"
+          cp target/release/nib target/release/nib-web "dist/$name/"
+          cp packaging/linux/nib.desktop "dist/$name/"
+          cp assets/icon/app-512.png "dist/$name/nib.png"
+          cp README.md README.vi.md "dist/$name/"
+          cp -r docs "dist/$name/docs"
+          cp LICENSE* "dist/$name/" 2>/dev/null || true
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          (cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256" && cat "$name.tar.gz.sha256")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nib-linux-x64
+          path: |
+            dist/*.tar.gz
+            dist/*.sha256
+
+  macos:
+    # Unsigned, not notarized: Gatekeeper needs right-click > Open, or `xattr -dr com.apple.quarantine Nib.app`.
+    # Both targets are built on the arm64 runner (x86_64 is cross-compiled), so no Intel runner is needed.
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            label: macos-arm64
+          - target: x86_64-apple-darwin
+            label: macos-x64
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain (from rust-toolchain.toml)
+        run: |
+          rustup show
+          rustup target add ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Build
+        run: cargo build --release -p nib -p nib-web --locked --target ${{ matrix.target }}
+      - name: Package
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then ver="$GITHUB_REF_NAME"; else ver="dev-${GITHUB_SHA:0:7}"; fi
+          plistver="$(sed -n 's/^version *= *"\(.*\)"/\1/p' crates/nib/Cargo.toml | head -1)"
+          name="nib-$ver-${{ matrix.label }}"
+          out="target/${{ matrix.target }}/release"
+          mkdir -p dist stage icon.iconset
+          # .icns from the 512 px PNG
+          for s in 16 32 128 256 512; do
+            sips -z $s $s assets/icon/app-512.png --out "icon.iconset/icon_${s}x${s}.png" >/dev/null
+          done
+          cp icon.iconset/icon_32x32.png   icon.iconset/icon_16x16@2x.png
+          cp icon.iconset/icon_256x256.png icon.iconset/icon_128x128@2x.png
+          cp icon.iconset/icon_512x512.png icon.iconset/icon_256x256@2x.png
+          cp assets/icon/app-512.png       icon.iconset/icon_512x512@2x.png
+          iconutil -c icns icon.iconset -o nib.icns
+          # Nib.app (zipped with ditto so the bundle keeps its layout)
+          app="stage/Nib.app"
+          mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+          cp "$out/nib" "$app/Contents/MacOS/nib"
+          cp nib.icns "$app/Contents/Resources/nib.icns"
+          sed "s/@VERSION@/$plistver/g" packaging/macos/Info.plist > "$app/Contents/Info.plist"
+          # ad-hoc signature: an unsigned bundle from the web can be reported as "damaged"; this still is not notarized
+          codesign --force --deep -s - "$app"
+          ditto -c -k --keepParent "$app" "dist/$name-app.zip"
+          # bare binaries
+          mkdir -p "stage/$name"
+          cp "$out/nib" "$out/nib-web" "stage/$name/"
+          cp README.md README.vi.md "stage/$name/"
+          cp -r docs "stage/$name/docs"
+          cp LICENSE* "stage/$name/" 2>/dev/null || true
+          tar -C stage -czf "dist/$name.tar.gz" "$name"
+          (cd dist && shasum -a 256 "$name-app.zip" "$name.tar.gz" > "$name.sha256" && cat "$name.sha256")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nib-${{ matrix.label }}
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+            dist/*.sha256
+
+  publish:
+    # One job publishes, after all three builds passed: no concurrent releases, no half-published tag.
+    if: github.ref_type == 'tag'
+    needs: [windows, linux, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: List what is published
+        run: ls -l dist
+      - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
         with:
           files: |
             dist/*.zip
+            dist/*.tar.gz
             dist/*.sha256
           generate_release_notes: true

@@ -139,7 +139,7 @@ pub fn git_exec(repo: &Path, args: &[&str], stdin: Option<&[u8]>, timeout: Durat
     }
     cmd.env_remove("GIT_EXTERNAL_DIFF").env("GIT_TERMINAL_PROMPT", "0")
         .stdout(Stdio::piped()).stderr(Stdio::piped()).stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() });
-    if hermetic { cmd.env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", "NUL").env("GIT_CONFIG_SYSTEM", "NUL").env_remove("GIT_DIR").env_remove("GIT_WORK_TREE"); }
+    if hermetic { cmd.env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", nib_web::NULL_FILE).env("GIT_CONFIG_SYSTEM", nib_web::NULL_FILE).env_remove("GIT_DIR").env_remove("GIT_WORK_TREE"); }
     #[cfg(windows)] { use std::os::windows::process::CommandExt; cmd.creation_flags(0x08000000); }
     let mut child = cmd.spawn().map_err(|e| format!("git: {e}"))?;
     // stdin, stdout and stderr are pumped on their own threads so a full pipe can never deadlock us.

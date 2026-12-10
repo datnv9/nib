@@ -1,9 +1,7 @@
 //! Console entry points of the GUI-subsystem exe (`nib serve|preview|changes|status|stop|help|--version`) and the
 //! background web share started from the File menu.
 use crate::{branding, sys};
-use std::{os::windows::process::CommandExt, path::{Path, PathBuf}, process::{Command, Stdio}, sync::Mutex};
-
-const NO_WINDOW: u32 = 0x0800_0000;
+use std::{path::{Path, PathBuf}, process::{Command, Stdio}, sync::Mutex};
 
 const HELP: &str = "\
 nib - tiny code editor with a web view for review (and editing) from a phone
@@ -49,6 +47,31 @@ Secret files (.env, keys, credentials) are hidden unless --allow-secrets-files. 
 Exit codes: 0 ok, 1 error, 2 usage.
 ";
 
+/// The help text; off Windows the Windows-only parts (PATH in the registry, MinGit, right-click menu) are swapped for their Unix twins.
+fn help() -> String {
+    #[cfg(windows)]
+    { HELP.to_string() }
+    #[cfg(not(windows))]
+    {
+        HELP.replace("  nib setup git [--winget]            get git if the machine has none: portable Git next to nib.exe
+                                      (official MinGit, SHA-256 checked; falls back to winget)
+",
+                     "  nib setup git                       print how to install git with your package manager if the machine has none
+")
+            .replace("remove the right-click menu, the PATH entry, the file types and every file Nib
+                                      created or downloaded (data, logs, portable git); only nib.exe stays",
+                     "remove the default-editor entry and every file Nib created
+                                      (data, logs); only the nib program stays")
+            .replace("PATH setup (user PATH, no admin): nib --add-to-path | --remove-path | --path-status
+               nib --install-menu --add-to-path   (also --uninstall-menu, --purge remove the PATH entry)
+", "")
+            .replace("Default editor (double-click opens code and text files in Nib; per user, no admin, undone by --unassociate):",
+                     "Default editor (Linux: nib.desktop + xdg-mime in your home folder; undone by --unassociate):")
+            .replace("               Windows lets only you switch a type you gave to another app: Settings > Default apps > Nib.
+", "")
+    }
+}
+
 /// Does this command line (program name first) ask for a console command instead of the GUI?
 pub fn is_cli_args(a: &[String]) -> bool {
     matches!(a.get(1).map(String::as_str), Some("serve" | "preview" | "changes" | "status" | "stop" | "help" | "agents" | "web" | "setup" | "uninstall" | "clean" | "--help" | "-h" | "--version" | "-V"))
@@ -62,8 +85,8 @@ pub fn run(a: &[String]) -> i32 {
     std::env::set_var("NIB_DATA_DIR", sys::data_dir());
     let code = match a.get(1).map(String::as_str) {
         Some("--version" | "-V") => { println!("{} {}", branding::BIN_NAME, env!("CARGO_PKG_VERSION")); 0 }
-        Some("help") if a.len() == 2 => { print!("{HELP}"); 0 }
-        Some("--help" | "-h") => { print!("{HELP}"); 0 }
+        Some("help") if a.len() == 2 => { print!("{}", help()); 0 }
+        Some("--help" | "-h") => { print!("{}", help()); 0 }
         Some("uninstall" | "clean") => uninstall(&a[2..]),
         Some("web") => nib_web::cli_main(&a[2..]),
         _ => nib_web::cli_main(&a[1..]),
@@ -131,8 +154,10 @@ pub fn share_set_keep(keep: bool) { if let Ok(mut g) = RUN.lock() { if let Some(
 
 /// Run this exe as a console command with captured output (the GUI process has no usable stdout of its own).
 fn run_self(args: &[&str]) -> Result<(i32, String, String), String> {
-    let o = Command::new(sys::exe()).args(args).env("NIB_DATA_DIR", sys::data_dir()).creation_flags(NO_WINDOW)
-        .stdin(Stdio::null()).output().map_err(|e| format!("cannot start {}: {e}", branding::BIN_NAME))?;
+    let mut cmd = Command::new(sys::exe());
+    cmd.args(args).env("NIB_DATA_DIR", sys::data_dir());
+    nib_web::sys::no_window(&mut cmd);
+    let o = cmd.stdin(Stdio::null()).output().map_err(|e| format!("cannot start {}: {e}", branding::BIN_NAME))?;
     Ok((o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned()))
 }
 
@@ -177,8 +202,10 @@ pub fn share_stop() -> Result<(), String> {
 pub fn share_on_exit() {
     let Some(r) = share_running() else { return };
     if r.keep { return; }
-    let _ = Command::new(sys::exe()).args(["stop", "--port", &r.port.to_string()]).env("NIB_DATA_DIR", sys::data_dir())
-        .creation_flags(NO_WINDOW | 0x0000_0008).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    let mut cmd = Command::new(sys::exe());
+    cmd.args(["stop", "--port", &r.port.to_string()]).env("NIB_DATA_DIR", sys::data_dir());
+    nib_web::sys::detached(&mut cmd);
+    let _ = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
 }
 
 #[cfg(test)]

@@ -99,7 +99,9 @@ fn host_origin_and_method_rules() {
     assert_eq!(r.status, 200, "{}", r.text());
     let url = r.json()["url"].as_str().unwrap().to_string();
     assert!(url.contains(&format!("t={TOKEN}")) && url.contains("readme.md"), "{url}");
-    assert_eq!(send(a, "POST", "/api/preview/open", &hb, Some(r#"{"path":"C:/Windows/win.ini"}"#)).status, 403);
+    // an existing file outside the served roots
+    let outside = if cfg!(windows) { r#"{"path":"C:/Windows/win.ini"}"# } else { r#"{"path":"/etc/passwd"}"# };
+    assert_eq!(send(a, "POST", "/api/preview/open", &hb, Some(outside)).status, 403);
     assert_eq!(send(a, "POST", "/api/preview/open", &hb, Some(r#"{"root":"r0","path":".env"}"#)).status, 403);
     assert_eq!(send(a, "POST", "/api/shutdown", &hb, Some("{}")).status, 200);
     assert_eq!(s.wait(), "shutdown");

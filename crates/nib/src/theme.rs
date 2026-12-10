@@ -5,14 +5,20 @@ use gpui_kit::*;
 pub const RADIUS: f32 = 8.0;
 static MICA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+#[cfg(windows)]
 #[repr(C)]
 struct OsVer { size: u32, major: u32, minor: u32, build: u32, platform: u32, csd: [u16; 128] }
+#[cfg(windows)]
 #[link(name = "ntdll")]
 extern "system" { fn RtlGetVersion(v: *mut OsVer) -> i32; }
+#[cfg(windows)]
 #[link(name = "dwmapi")]
 extern "system" { fn DwmSetWindowAttribute(h: isize, attr: u32, v: *const i32, sz: u32) -> i32; }
 
 /// Mica backdrop needs Windows 11 22H2 (build 22621); older systems get an opaque window.
+#[cfg(not(windows))]
+pub fn detect_mica() -> bool { false }
+#[cfg(windows)]
 pub fn detect_mica() -> bool {
     let mut v = OsVer { size: std::mem::size_of::<OsVer>() as u32, major: 0, minor: 0, build: 0, platform: 0, csd: [0; 128] };
     let ok = unsafe { RtlGetVersion(&mut v) } == 0 && v.build >= 22621;
@@ -26,6 +32,9 @@ static DARK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(
 pub fn syntax_palette() -> Palette { if DARK.load(std::sync::atomic::Ordering::Relaxed) { dark() } else { light() } }
 
 /// gpui only follows the OS theme for the DWM dark flag; make Mica + caption glyphs follow the app theme.
+#[cfg(not(windows))]
+pub fn set_dwm_dark(_w: &Window, _dark: bool) {}
+#[cfg(windows)]
 pub fn set_dwm_dark(w: &Window, dark: bool) {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     if let Ok(h) = HasWindowHandle::window_handle(w) {
@@ -39,20 +48,36 @@ pub fn set_dwm_dark(w: &Window, dark: bool) {
 pub const GAP: f32 = 0.0;
 pub const CTRL: f32 = 6.0;
 static UI: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
-/// Segoe UI Variable when installed (Windows 11), else Segoe UI.
-pub fn ui_font() -> &'static str { UI.get().copied().unwrap_or("Segoe UI") }
+/// Segoe UI Variable when installed (Windows 11), else Segoe UI. Linux: Inter / Noto Sans / DejaVu Sans; macOS: the system font.
+pub fn ui_font() -> &'static str { UI.get().copied().unwrap_or(UI_FONTS[UI_FONTS.len() - 1]) }
+#[cfg(windows)]
+const UI_FONTS: &[&str] = &["Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI"];
+#[cfg(target_os = "macos")]
+const UI_FONTS: &[&str] = &[".AppleSystemUIFont", "Helvetica Neue"];
+#[cfg(not(any(windows, target_os = "macos")))]
+const UI_FONTS: &[&str] = &["Inter", "Noto Sans", "DejaVu Sans"];
+#[cfg(windows)]
+const MONO_FONTS: &[&str] = &["Cascadia Code", "Cascadia Mono", "Consolas", "Courier New"];
+#[cfg(target_os = "macos")]
+const MONO_FONTS: &[&str] = &["SF Mono", "Menlo", "Monaco"];
+#[cfg(not(any(windows, target_os = "macos")))]
+const MONO_FONTS: &[&str] = &["JetBrains Mono", "DejaVu Sans Mono", "Noto Sans Mono", "Liberation Mono"];
+#[cfg(windows)]
+fn mono_fallback() -> &'static str { "Consolas" }
+#[cfg(not(windows))]
+fn mono_fallback() -> &'static str { MONO_FONTS[MONO_FONTS.len() - 1] }
 static MONO: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
 
 /// Cascadia Code if installed, else Consolas, else the generic monospace name.
-pub fn mono_font() -> &'static str { MONO.get().copied().unwrap_or("Consolas") }
+pub fn mono_font() -> &'static str { MONO.get().copied().unwrap_or(mono_fallback()) }
 
 fn pick_mono(cx: &App) {
     // fonts never change at runtime: enumerate once, not on every theme switch
     if MONO.get().is_some() && UI.get().is_some() { return; }
     let names = cx.text_system().all_font_names();
-    let f = ["Cascadia Code", "Cascadia Mono", "Consolas", "Courier New"].into_iter().find(|f| names.iter().any(|n| n == f)).unwrap_or("Consolas");
+    let f = MONO_FONTS.iter().copied().find(|f| names.iter().any(|n| n == f)).unwrap_or(mono_fallback());
     let _ = MONO.set(f);
-    let u = ["Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI"].into_iter().find(|f| names.iter().any(|n| n == f)).unwrap_or("Segoe UI");
+    let u = UI_FONTS.iter().copied().find(|f| names.iter().any(|n| n == f)).unwrap_or(UI_FONTS[UI_FONTS.len() - 1]);
     let _ = UI.set(u);
 }
 

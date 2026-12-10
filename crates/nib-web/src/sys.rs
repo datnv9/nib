@@ -68,7 +68,15 @@ pub fn pid_alive(pid: u32) -> bool {
     }
     #[cfg(not(windows))]
     {
-        std::path::Path::new(&format!("/proc/{pid}")).exists()
+        extern "C" {
+            fn kill(pid: i32, sig: i32) -> i32;
+        }
+        let Ok(p) = i32::try_from(pid) else { return false };
+        if p <= 0 {
+            return false;
+        }
+        // SAFETY: signal 0 only checks that the process exists; it sends nothing. EPERM = alive but not ours.
+        unsafe { kill(p, 0) == 0 || std::io::Error::last_os_error().raw_os_error() == Some(1) }
     }
 }
 
@@ -109,6 +117,20 @@ pub fn install_ctrl_c() {
             ffi::SetConsoleCtrlHandler(Some(handler), 1);
         }
     }
+    #[cfg(unix)]
+    {
+        extern "C" {
+            fn signal(sig: i32, handler: extern "C" fn(i32)) -> usize;
+        }
+        extern "C" fn handler(_sig: i32) {
+            CTRL_C.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        // SAFETY: registers a handler that only stores to an atomic (async-signal-safe). 2 = SIGINT, 15 = SIGTERM.
+        unsafe {
+            signal(2, handler);
+            signal(15, handler);
+        }
+    }
 }
 
 /// Directory for state files. `NIB_DATA_DIR` wins (the GUI passes its own data_dir()); else portable
@@ -130,10 +152,31 @@ pub fn data_dir() -> PathBuf {
             }
         }
     }
-    if let Some(h) = std::env::var_os("HOME") {
-        return PathBuf::from(h).join(".local/share/nib");
+    #[cfg(not(windows))]
+    if let Some(d) = unix_data_dir() {
+        return d;
     }
     exe_dir.join("nib-data")
+}
+
+/// Data folder on Unix: macOS ~/Library/Application Support/Nib; elsewhere $XDG_DATA_HOME/nib or ~/.local/share/nib.
+#[cfg(not(windows))]
+pub fn unix_data_dir() -> Option<PathBuf> {
+    let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+    if cfg!(target_os = "macos") {
+        return env("HOME").map(|h| h.join("Library/Application Support/Nib"));
+    }
+    env("XDG_DATA_HOME").filter(|p| p.is_absolute()).map(|p| p.join("nib")).or_else(|| env("HOME").map(|h| h.join(".local/share/nib")))
+}
+
+/// Config folder on Unix (the editor's settings): macOS = the same Application Support/Nib; elsewhere $XDG_CONFIG_HOME/nib or ~/.config/nib.
+#[cfg(not(windows))]
+pub fn unix_config_dir() -> Option<PathBuf> {
+    let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+    if cfg!(target_os = "macos") {
+        return unix_data_dir();
+    }
+    env("XDG_CONFIG_HOME").filter(|p| p.is_absolute()).map(|p| p.join("nib")).or_else(|| env("HOME").map(|h| h.join(".config/nib")))
 }
 
 /// Command::creation_flags(CREATE_NO_WINDOW) on Windows, no-op elsewhere.

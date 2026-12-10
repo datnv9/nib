@@ -593,7 +593,7 @@ impl Nib {
         if mode == PMode::Source || (mode == PMode::Split && focus == Focus::None) { return false; }
         let k = &ev.keystroke;
         let key = k.key.as_str();
-        let (ctrl, shift) = (k.modifiers.control && !k.modifiers.alt, k.modifiers.shift);
+        let (ctrl, shift) = (crate::cmd(&k.modifiers), k.modifiers.shift);
         if ctrl && key == "f" {
             if let Some(sv) = self.sv_mut(id) { if tbl { sv.focus = Focus::Filter; } else { sv.search_open = true; sv.focus = Focus::Search; } sv.search.select_all(); sv.filter.select_all(); }
             cx.notify();

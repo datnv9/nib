@@ -363,7 +363,7 @@ impl Nib {
     pub(crate) fn sql_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
         let k = &ev.keystroke;
         let key = k.key.as_str();
-        let (ctrl, shift) = (k.modifiers.control && !k.modifiers.alt, k.modifiers.shift);
+        let (ctrl, shift) = (crate::cmd(&k.modifiers), k.modifiers.shift);
         let clip = if ctrl && key == "v" { cx.read_from_clipboard().and_then(|c| c.text()) } else { None };
         let Some((id, s)) = self.sql_active() else { return false };
         if ctrl && key == "enter" { self.sql_run(id, cx); return true; }

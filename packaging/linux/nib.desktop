@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Nib
+GenericName=Text Editor
+Comment=Tiny code editor
+Exec=nib %f
+Icon=nib
+Terminal=false
+Categories=Utility;TextEditor;Development;
+StartupWMClass=nib
+MimeType=text/plain;text/x-log;text/markdown;text/x-rst;text/x-tex;application/json;application/yaml;application/toml;application/xml;application/sql;text/x-patch;text/rust;text/x-go;text/x-csrc;text/x-chdr;text/x-c++src;text/x-c++hdr;text/x-csharp;text/x-java;text/x-kotlin;text/x-scala;text/x-swift;text/x-lua;text/x-cmake;text/x-makefile;text/css;text/x-python;application/x-shellscript;application/x-ruby;application/x-perl;application/x-php;text/javascript;text/html;image/svg+xml;text/csv;

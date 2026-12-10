@@ -106,6 +106,17 @@ cargo build --release --workspace
 
 The toolchain is pinned in `rust-toolchain.toml`. Output: `target\release\nib.exe`.
 
+## Linux / macOS
+
+Releases also carry `nib-<version>-linux-x64.tar.gz` (`nib`, `nib-web`, `nib.desktop`, `nib.png`) and, for macOS, `nib-<version>-macos-arm64-app.zip` / `macos-x64-app.zip` (`Nib.app`) plus bare-binary `.tar.gz` files. Check each against its `.sha256`.
+
+- Linux: unpack, run `./nib`. `nib --associate` writes `~/.local/share/applications/nib.desktop` (and the icon) and sets Nib as the default editor via `xdg-mime`; `nib uninstall` undoes it. Git must be on PATH (`nib setup git` prints the install command). Building needs: `build-essential pkg-config clang cmake libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev libwayland-dev libfontconfig-dev libfreetype-dev libssl-dev libzstd-dev` (Ubuntu/Debian names), then `cargo build --release -p nib -p nib-web`.
+- macOS: unzip `Nib.app` and move it to Applications. The build is unsigned and not notarized: right-click > Open the first time, or `xattr -dr com.apple.quarantine Nib.app`. Settings and data live in `~/Library/Application Support/Nib`. Build from source: `cargo build --release -p nib -p nib-web`.
+- Shortcuts: on macOS use Cmd where this page says Ctrl (Cmd+Q quits). The terminal keeps the real Ctrl.
+- Not available outside Windows: the Explorer right-click menu, Add to PATH (put `nib` somewhere on PATH yourself), and the embedded HTML/Mermaid preview (HTML opens in the browser; Mermaid shows a note). Default editor: Linux via `nib --associate`; on macOS use Finder > Get Info > Open with > Change All.
+- Files go to the Trash through `gio trash` / `trash-put` (Linux) or Finder (macOS); if none is available Nib refuses instead of deleting for good.
+- The macOS build has not been run by the author yet; it is built and tested by GitHub Actions only.
+
 ## Review workflow
 
 1. Let the agent finish. Open the project in Nib (right-click the folder, or `nib .`).
@@ -162,7 +173,7 @@ MIT, see [LICENSE](LICENSE). Bundled third-party assets keep their own licenses 
 
 ## Known limitations
 
-- Windows 10/11 x64 only. No macOS or Linux build.
+- Windows 10/11 x64 is the main target. Linux (x86_64) and macOS builds exist (see "Linux / macOS"); macOS is untested by hand.
 - No installer and no signed binary yet; releases are portable zips with a SHA256 checksum. See "Packaging gaps" in [docs/install.md](docs/install.md). Unsigned exes may trigger SmartScreen.
 - The Windows 11 top-level right-click entry needs Developer Mode on (no admin, no certificate). Without it, or on Windows 10, Nib falls back to the classic menu (under "Show more options" on Windows 11).
 - HTML and Mermaid preview in the desktop app need the WebView2 runtime. Without it, those previews report it is unavailable; everything else still works.

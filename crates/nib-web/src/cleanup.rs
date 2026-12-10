@@ -18,7 +18,18 @@ pub fn data_dirs() -> Vec<PathBuf> {
             v.push(PathBuf::from(a).join("Nib"));
         }
     }
+    #[cfg(not(windows))]
+    {
+        v.extend(crate::sys::unix_data_dir());
+        v.extend(crate::sys::unix_config_dir());
+        // the pre-XDG fallback of older builds
+        if let Some(h) = std::env::var_os("HOME").filter(|h| !h.is_empty()) {
+            v.push(PathBuf::from(h).join(".local/share/nib"));
+        }
+    }
     v.dedup();
+    let mut seen = std::collections::HashSet::new();
+    v.retain(|p| seen.insert(p.clone()));
     v
 }
 
@@ -37,13 +48,75 @@ pub fn targets() -> Vec<PathBuf> {
     for f in ["nib.portable", "portable.flag"] {
         v.push(exe_dir().join(f));
     }
+    v.extend(owned_desktop_targets(desktop_file(), icon_file()));
     v
+}
+
+/// Key Nib writes in the `[Desktop Entry]` group of nib.desktop: the path of the exe that wrote it. A nib.desktop without it
+/// belongs to somebody else (a distro package, the user) and is never overwritten or deleted.
+pub const OWNER_KEY: &str = "X-Nib-Owner";
+/// Set to `1` when Nib also wrote the launcher icon, so uninstall may remove the icon together with the launcher.
+pub const ICON_KEY: &str = "X-Nib-Icon";
+
+/// Value of `key` in the `[Desktop Entry]` group of a .desktop file's text.
+pub fn desktop_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    let mut in_entry = false;
+    for l in text.lines() {
+        let t = l.trim_end_matches('\r');
+        if t.starts_with('[') {
+            in_entry = t == "[Desktop Entry]";
+        } else if in_entry {
+            if let Some(v) = t.strip_prefix(key).and_then(|r| r.strip_prefix('=')) {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
+
+/// True when the nib.desktop at `p` carries the Nib owner marker.
+pub fn owns_desktop(p: &Path) -> bool {
+    std::fs::read_to_string(p).ok().and_then(|t| desktop_value(&t, OWNER_KEY).map(|v| !v.trim().is_empty())).unwrap_or(false)
+}
+
+/// The launcher is deleted only when it is Nib's own; the icon only together with it and only when Nib wrote it.
+fn owned_desktop_targets(desktop: Option<PathBuf>, icon: Option<PathBuf>) -> Vec<PathBuf> {
+    let mut v = vec![];
+    if let Some(d) = desktop {
+        if owns_desktop(&d) {
+            let with_icon = std::fs::read_to_string(&d).ok().and_then(|t| desktop_value(&t, ICON_KEY).map(|x| x.trim() == "1")).unwrap_or(false);
+            v.push(d);
+            if with_icon {
+                v.extend(icon);
+            }
+        }
+    }
+    v
+}
+
+/// Linux "Default editor": the launcher `~/.local/share/applications/nib.desktop` the desktop app writes (assoc.rs).
+/// The `xdg-mime` defaults it set live in `mimeapps.list` and are put back by `--unassociate` (part of `nib uninstall`).
+pub fn desktop_file() -> Option<PathBuf> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+    env("XDG_DATA_HOME").filter(|p| p.is_absolute()).or_else(|| env("HOME").map(|h| h.join(".local/share"))).map(|d| d.join("applications/nib.desktop"))
+}
+
+/// Linux "Default editor" also installs the launcher icon (`Icon=nib` in nib.desktop): `~/.local/share/icons/hicolor/512x512/apps/nib.png`.
+pub fn icon_file() -> Option<PathBuf> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+    env("XDG_DATA_HOME").filter(|p| p.is_absolute()).or_else(|| env("HOME").map(|h| h.join(".local/share"))).map(|d| d.join("icons/hicolor/512x512/apps/nib.png"))
 }
 
 /// A file name Nib writes in a data folder.
 pub fn is_nib_file(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
-    matches!(n.as_str(), "settings.ini" | "audit.log")
+    matches!(n.as_str(), "settings.ini" | "audit.log" | "assoc-previous.txt")
         || n == crate::gitbin::WINGET_MARKER
         || (n.starts_with("server-") && n.ends_with(".json"))
         || (n.starts_with("arm-code-") && n.ends_with(".txt"))
@@ -194,6 +267,32 @@ mod tests {
             assert!(s.contains("nib"), "{s}");
             assert!(t.parent().is_some() && t.components().count() > 2, "{s}");
         }
+    }
+
+    #[test]
+    fn owner_marker_rule() {
+        assert_eq!(desktop_value("[Desktop Entry]\nName=Nib\nX-Nib-Owner=/opt/nib\n", OWNER_KEY), Some("/opt/nib"));
+        assert_eq!(desktop_value("[Desktop Entry]\r\nX-Nib-Owner=/a b\r\n", OWNER_KEY), Some("/a b"));
+        assert_eq!(desktop_value("[Desktop Entry]\nName=Nib\n", OWNER_KEY), None);
+        // only the [Desktop Entry] group counts
+        assert_eq!(desktop_value("[Desktop Entry]\nName=Nib\n[Desktop Action x]\nX-Nib-Owner=/x\n", OWNER_KEY), None);
+    }
+
+    #[test]
+    fn foreign_desktop_and_icon_are_never_targets() {
+        let d = std::env::temp_dir().join(format!("nib-owner-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let (foreign, mine, icon) = (d.join("foreign.desktop"), d.join("mine.desktop"), d.join("nib.png"));
+        std::fs::write(&foreign, "[Desktop Entry]\nName=Nib\nExec=nib %f\n").unwrap();
+        std::fs::write(&mine, "[Desktop Entry]\nName=Nib\nX-Nib-Owner=/x/nib\nX-Nib-Icon=1\n").unwrap();
+        std::fs::write(&icon, "png").unwrap();
+        assert!(owned_desktop_targets(Some(foreign.clone()), Some(icon.clone())).is_empty());
+        assert!(owned_desktop_targets(Some(d.join("missing.desktop")), Some(icon.clone())).is_empty());
+        assert_eq!(owned_desktop_targets(Some(mine.clone()), Some(icon.clone())), vec![mine.clone(), icon.clone()]);
+        std::fs::write(&mine, "[Desktop Entry]\nX-Nib-Owner=/x/nib\n").unwrap();
+        assert_eq!(owned_desktop_targets(Some(mine.clone()), Some(icon)), vec![mine]);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

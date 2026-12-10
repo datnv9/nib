@@ -16,13 +16,20 @@ use gpui_kit::*;
 
 use crate::Nib;
 
+/// Which modifier sets still produce text through the input handler. macOS: Option alone composes characters (Option+e, Option+2)
+/// and AppKit sends them as text, so alt-only counts; Ctrl or Cmd never does. Elsewhere: none, or Ctrl+Alt (AltGr).
+fn mods_make_text(m: &Modifiers, mac: bool) -> bool {
+    if m.platform { return false; }
+    if mac { !m.control } else { m.control == m.alt }
+}
+
 impl Nib {
     /// A plain printable keystroke whose text Windows also sends as WM_CHAR.
     /// Ctrl+key and Alt+key send no WM_CHAR (Alt sends WM_SYSCHAR); AltGr (Ctrl+Alt) does.
     pub(crate) fn char_comes_as_text(ev: &KeyDownEvent) -> bool {
         let k = &ev.keystroke;
         let m = &k.modifiers;
-        if m.platform || m.control != m.alt { return false; }
+        if !mods_make_text(m, cfg!(target_os = "macos")) { return false; }
         k.key_char.as_deref().is_some_and(|c| !c.is_empty() && !c.chars().any(|c| c.is_control()))
     }
 
@@ -63,4 +70,21 @@ impl EntityInputHandler for Nib {
     }
     fn bounds_for_range(&mut self, _r: Range<usize>, _b: Bounds<Pixels>, _w: &mut Window, _cx: &mut Context<Self>) -> Option<Bounds<Pixels>> { None }
     fn character_index_for_point(&mut self, _p: Point<Pixels>, _w: &mut Window, _cx: &mut Context<Self>) -> Option<usize> { None }
+}
+
+#[cfg(test)]
+mod tests {
+    // explicit imports: the glob from gpui_kit also brings gpui's own `test` attribute macro
+    use super::mods_make_text;
+    use gpui_kit::Modifiers;
+    fn m(control: bool, alt: bool, platform: bool) -> Modifiers { Modifiers { control, alt, platform, ..Default::default() } }
+    #[test]
+    fn modifier_rules() {
+        assert!(mods_make_text(&m(false, false, false), false) && mods_make_text(&m(false, false, false), true));
+        assert!(mods_make_text(&m(true, true, false), false)); // AltGr
+        assert!(!mods_make_text(&m(false, true, false), false)); // Alt+key on Windows/Linux: no text
+        assert!(!mods_make_text(&m(true, false, false), false));
+        assert!(mods_make_text(&m(false, true, false), true)); // macOS Option composes text
+        assert!(!mods_make_text(&m(true, false, false), true) && !mods_make_text(&m(false, false, true), true));
+    }
 }

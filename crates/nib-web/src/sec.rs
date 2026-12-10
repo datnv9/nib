@@ -204,9 +204,9 @@ pub fn open_file(root: &Root, rel: &str, allow_secrets: bool) -> Result<(std::fs
     Ok((f, p))
 }
 
-/// Path equality as the file system sees it (case-insensitive on Windows).
+/// Path equality as the file system sees it (case-insensitive on Windows and on macOS, whose default volumes are).
 pub fn same_path(a: &Path, b: &Path) -> bool {
-    if cfg!(windows) {
+    if cfg!(any(windows, target_os = "macos")) {
         a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
     } else {
         a == b

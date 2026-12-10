@@ -1,10 +1,15 @@
 //! Data location rules, tiny settings file, Explorer context menu (HKCU only) and purge.
 use crate::branding;
-use std::{os::windows::process::CommandExt, path::{Path, PathBuf}, process::Command};
+use std::path::{Path, PathBuf};
+#[cfg(windows)]
+use std::{os::windows::process::CommandExt, process::Command};
 
+#[cfg(windows)]
 const NO_WINDOW: u32 = 0x0800_0000;
+#[cfg(windows)]
 const BASE: &str = r"HKCU\Software\Classes";
 /// (class key, label, argument placeholder)
+#[cfg(windows)]
 const ENTRIES: [(&str, &str, &str); 3] = [
     ("*", branding::LABEL_FILE, "%1"),
     ("Directory", branding::LABEL_DIR, "%1"),
@@ -12,13 +17,15 @@ const ENTRIES: [(&str, &str, &str); 3] = [
 ];
 
 /// %SystemRoot%\System32 (never a relative or CWD lookup).
+#[cfg(windows)]
 pub fn sys32() -> PathBuf {
     PathBuf::from(std::env::var_os("SystemRoot").or_else(|| std::env::var_os("windir")).unwrap_or_else(|| r"C:\Windows".into())).join("System32")
 }
 
 fn same_dir(a: &Path, b: &Path) -> bool {
-    let n = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()).to_string_lossy().trim_end_matches('\\').to_lowercase();
-    n(a) == n(b)
+    let n = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()).to_string_lossy().trim_end_matches(['\\', '/']).to_string();
+    // Windows paths are case-insensitive; on Unix an exact compare is the right one.
+    if cfg!(windows) { n(a).to_lowercase() == n(b).to_lowercase() } else { n(a) == n(b) }
 }
 
 /// Resolve `name` through PATH ourselves: absolute directories only, never the current directory or the exe directory.
@@ -27,7 +34,7 @@ pub fn find_exe(name: &str) -> Option<PathBuf> {
     let me = exe_dir();
     std::env::split_paths(&std::env::var_os("PATH")?)
         .filter(|d| d.is_absolute())
-        .filter(|d| cwd.as_deref().map(|c| !same_dir(d, c)).unwrap_or(true) && !same_dir(d, &me))
+        .filter(|d| cwd.as_deref().map(|c| !same_dir(d, c)).unwrap_or(true) && !(cfg!(windows) && same_dir(d, &me)))
         .map(|d| d.join(name)).find(|p| p.is_file())
 }
 
@@ -43,6 +50,9 @@ pub fn portable() -> bool { ["nib.portable", "portable.flag"].iter().any(|f| exe
 /// Where data lives. Never created here.
 pub fn data_dir() -> PathBuf {
     if portable() { return exe_dir().join(branding::DATA_DIR); }
+    #[cfg(not(windows))]
+    { nib_web::sys::unix_config_dir().unwrap_or_else(|| exe_dir().join(branding::DATA_DIR)) }
+    #[cfg(windows)]
     match std::env::var_os("APPDATA") { Some(a) => PathBuf::from(a).join(branding::APP_NAME), None => exe_dir().join(branding::DATA_DIR) }
 }
 
@@ -192,6 +202,15 @@ mod settings_tests {
 }
 
 // ---------------- registry (reg.exe, no deps) ----------------
+// Everything from here to `mod unix` is the Windows-only part (registry, Explorer menu package, PATH in HKCU).
+#[cfg(windows)]
+pub use win::*;
+#[cfg(not(windows))]
+pub use unix::*;
+
+#[cfg(windows)]
+mod win {
+use super::*;
 fn reg(args: &[&str]) -> bool {
     Command::new(sys32().join("reg.exe")).args(args).creation_flags(NO_WINDOW)
         .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
@@ -853,5 +872,116 @@ mod path_tests {
         assert_eq!(path_remove(r"C:\a;;B", d, &k, &none), (r"C:\a;;B".to_string(), 0));
         assert_eq!(path_remove(r"D:\tools\ünï dir;D:/tools/ünï dir", d, &k, &none), (String::new(), 2));
         assert_eq!(path_remove(r"C:\a;D:\old\Nib;C:\b", d, &k, &|e| e.ends_with("Nib")), (r"C:\a;C:\b".to_string(), 1));
+    }
+}
+}
+
+#[cfg(not(windows))]
+mod unix {
+    use super::*;
+
+    const NOT_HERE: &str = "Not available on this system (Windows only).";
+    #[cfg(feature = "testhooks")]
+    pub fn pkg_identity() -> Option<String> { None }
+    pub fn attach_console() {}
+    pub fn install_menu() -> Result<String, String> { Err(NOT_HERE.into()) }
+    pub fn uninstall_menu() -> Result<String, String> { Err(NOT_HERE.into()) }
+    pub fn path_on() -> Option<bool> { None }
+    pub fn path_add_exe() -> Result<String, String> { Err(NOT_HERE.into()) }
+    pub fn path_remove_exe() -> Result<String, String> { Err(NOT_HERE.into()) }
+
+    pub fn path_status() -> String {
+        let dir = exe_dir();
+        let on = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).any(|d| d == dir)).unwrap_or(false);
+        if on { "on PATH".into() } else { format!("not on PATH (link {} into a PATH folder, e.g. ~/.local/bin)", exe().display()) }
+    }
+
+    pub fn menu_status_text() -> String {
+        format!("Default editor: {}\nPATH: {}\n{}: {}", crate::assoc::summary(), path_status(), if portable() { "Portable data" } else { "Data" }, data_dir().display())
+    }
+
+    /// Remove the default-editor entry and every file Nib created or downloaded. Never touches the exe.
+    pub fn purge() -> Vec<String> { purge_opt(false) }
+    pub fn purge_opt(force: bool) -> Vec<String> {
+        let mut out = vec![];
+        match crate::assoc::uninstall(force) { Ok(m) => out.push(m), Err(e) => out.push(e) }
+        out.extend(nib_web::cleanup::remove_all().0);
+        out
+    }
+
+    /// Handle `--purge | --status | --associate | --unassociate | --assoc-status`; the Windows-only flags say so. Returns true when handled.
+    pub fn cli(a: &[String]) -> bool {
+        let Some(c) = a.get(1).map(String::as_str) else { return false };
+        if !matches!(c, "--install-menu" | "--install" | "--uninstall-menu" | "--uninstall" | "--purge" | "--status" | "--add-to-path" | "--remove-path" | "--path-status" | "--associate" | "--unassociate" | "--assoc-status") { return false; }
+        let mut code = 0;
+        let flag = |f: &str| a.iter().any(|x| x == f);
+        match c {
+            "--install-menu" | "--install" | "--uninstall-menu" | "--uninstall" | "--add-to-path" | "--remove-path" => { println!("{c}: {NOT_HERE}"); code = 1 }
+            "--associate" => match crate::assoc::install() { Ok(r) => println!("{}", r.text()), Err(e) => { println!("{e}"); code = 1 } },
+            "--unassociate" => match crate::assoc::uninstall(flag("--force")) { Ok(m) => println!("{m}"), Err(e) => { println!("{e}"); code = 1 } },
+            "--assoc-status" => {
+                println!("Default editor: {}", crate::assoc::summary());
+                if crate::assoc::registered() { println!("{}", crate::assoc::report().text()); }
+            }
+            "--path-status" => println!("{}", path_status()),
+            "--purge" => {
+                for l in purge_opt(flag("--force")) { println!("{l}"); }
+                println!("Only the program itself is left. To uninstall {} completely, delete this file yourself: {}", branding::APP_NAME, exe().display());
+            }
+            _ => {
+                println!("exe:        {}", exe().display());
+                println!("mode:       {}", if portable() { format!("portable ({} next to exe)", branding::DATA_DIR) } else { "installed".to_string() });
+                println!("data dir:   {} ({})", data_dir().display(), if data_dir().exists() { "exists" } else { "not created" });
+                println!("default editor: {}", crate::assoc::summary());
+                println!("path:       {}", path_status());
+                println!("git:        {}", nib_web::gitbin::describe());
+            }
+        }
+        if code != 0 { std::process::exit(code); }
+        true
+    }
+}
+
+/// Path of a `file://` URL as macOS hands it over for Open With / a Finder double-click: optional `localhost` host, percent-decoded.
+/// None for other schemes, remote hosts, relative paths and NUL bytes.
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+pub fn file_url_path(url: &str) -> Option<PathBuf> {
+    let rest = url.strip_prefix("file://")?;
+    let path = match rest.strip_prefix("localhost") { Some(p) => p, None => rest };
+    let path = path.split(['?', '#']).next().unwrap_or("");
+    if !path.starts_with('/') { return None; }
+    let (b, mut out, mut i) = (path.as_bytes(), Vec::with_capacity(path.len()), 0);
+    while i < b.len() {
+        if b[i] == b'%' {
+            let h = b.get(i + 1..i + 3).and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u8::from_str_radix(h, 16).ok())?;
+            out.push(h);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    if out.contains(&0) { return None; }
+    #[cfg(unix)]
+    { use std::os::unix::ffi::OsStringExt; Some(PathBuf::from(std::ffi::OsString::from_vec(out))) }
+    #[cfg(not(unix))]
+    { String::from_utf8(out).ok().map(PathBuf::from) }
+}
+
+#[cfg(test)]
+mod url_tests {
+    use super::*;
+    #[test]
+    fn file_urls_decode() {
+        let p = |u: &str| file_url_path(u).map(|p| p.to_string_lossy().replace('\\', "/"));
+        assert_eq!(p("file:///Users/a/b.txt").as_deref(), Some("/Users/a/b.txt"));
+        assert_eq!(p("file://localhost/Users/a%20b/%C4%91.md").as_deref(), Some("/Users/a b/\u{111}.md"));
+        assert_eq!(p("file:///a/100%25/x%23y").as_deref(), Some("/a/100%/x#y"));
+        assert_eq!(p("file:///a/b?x=1#frag").as_deref(), Some("/a/b"));
+        assert_eq!(p("http://x/a"), None);
+        assert_eq!(p("file://server/share/a"), None);
+        assert_eq!(p("file:///a/%zz"), None);
+        assert_eq!(p("file:///a/%00"), None);
+        assert_eq!(p("file:///a/%4"), None);
     }
 }

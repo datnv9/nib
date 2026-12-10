@@ -65,11 +65,13 @@ pub fn rel_path(root: &Path, p: &Path) -> Option<String> {
     Some(r.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/"))
 }
 
-/// Lexical containment (case-insensitive like NTFS): `p` is `root` or lives below it, no `..` tricks.
+/// Lexical containment (case-insensitive like NTFS, exact elsewhere; on a case-insensitive macOS volume a differently cased
+/// path is refused, which is the safe side): `p` is `root` or lives below it, no `..` tricks.
 pub fn in_root(root: &Path, p: &Path) -> bool {
     use std::path::Component::*;
     if p.components().any(|c| matches!(c, ParentDir | CurDir)) { return false; }
-    let norm = |x: &Path| x.components().map(|c| c.as_os_str().to_string_lossy().to_lowercase()).collect::<Vec<_>>();
+    let fold = cfg!(windows);
+    let norm = |x: &Path| x.components().map(|c| { let n = c.as_os_str().to_string_lossy(); if fold { n.to_lowercase() } else { n.into_owned() } }).collect::<Vec<_>>();
     let (r, q) = (norm(root), norm(p));
     q.len() >= r.len() && q[..r.len()] == r[..]
 }
@@ -96,29 +98,91 @@ pub fn safe_target(root: &Path, p: &Path, allow_root: bool) -> Result<PathBuf, S
     Ok(cparent.join(name))
 }
 
+#[cfg(not(windows))]
+pub fn is_link(p: &Path) -> bool { std::fs::symlink_metadata(p).map(|m| m.file_type().is_symlink()).unwrap_or(false) }
+
+#[cfg(windows)]
 pub fn is_link(p: &Path) -> bool {
     use std::os::windows::fs::MetadataExt;
     std::fs::symlink_metadata(p).map(|m| m.file_type().is_symlink() || m.file_attributes() & 0x400 != 0).unwrap_or(false)
 }
 
+/// Where deleted items go, as the OS calls it.
+pub const TRASH: &str = if cfg!(windows) { "Recycle Bin" } else { "Trash" };
+/// The OS file manager.
+pub const FILE_MANAGER: &str = if cfg!(windows) { "Explorer" } else if cfg!(target_os = "macos") { "Finder" } else { "file manager" };
+/// File manager name as used in menu labels.
+pub const FM_LABEL: &str = if cfg!(windows) { "File Explorer" } else if cfg!(target_os = "macos") { "Finder" } else { "File Manager" };
+/// Tooltip of the Reveal menu item.
+pub const REVEAL_TIP: &str = if cfg!(windows) { "Show it in Windows File Explorer" } else if cfg!(target_os = "macos") { "Show it in Finder" } else { "Show it in the file manager" };
+/// Tooltip of the Delete menu item.
+pub const DELETE_TIP: &str = if cfg!(windows) { "Delete it; asks first and moves it to the Recycle Bin" } else { "Delete it; asks first and moves it to the Trash" };
+/// Confirm button and tooltip of the trash dialog.
+pub const TRASH_BTN: &str = if cfg!(windows) { "Move to Recycle Bin" } else { "Move to Trash" };
+pub const TRASH_BTN_TIP: &str = if cfg!(windows) { "Move it to the Recycle Bin; you can restore it from there" } else { "Move it to the Trash; you can restore it from there" };
+/// Tooltip of the "Theme: System" choice.
+pub const THEME_SYSTEM_TIP: &str = if cfg!(windows) { "Follow the Windows light or dark setting" } else if cfg!(target_os = "macos") { "Follow the macOS light or dark appearance" } else { "Follow the system light or dark setting" };
+/// The OS settings app.
+pub const SETTINGS: &str = if cfg!(windows) { "Windows Settings" } else if cfg!(target_os = "macos") { "System Settings" } else { "system settings" };
+
+#[cfg(windows)]
 /// Raw command line tail for `explorer.exe`: files are selected inside their folder, folders are opened.
 pub fn explorer_args(p: &Path, is_dir: bool) -> String {
     if is_dir { format!("\"{}\"", p.display()) } else { format!("/select,\"{}\"", p.display()) }
 }
 
+/// Show the item in the file manager: Linux opens the folder (xdg-open cannot select a file), macOS selects it in Finder.
+#[cfg(not(windows))]
+pub fn reveal(p: &Path, is_dir: bool) -> std::io::Result<()> {
+    let tool = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+    let exe = crate::sys::find_exe(tool).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, format!("`{tool}` was not found")))?;
+    let mut c = std::process::Command::new(exe);
+    if cfg!(target_os = "macos") && !is_dir { c.arg("-R"); }
+    let target = if cfg!(target_os = "macos") || is_dir { p } else { p.parent().unwrap_or(p) };
+    c.arg(target).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().map(|_| ())
+}
+
+#[cfg(windows)]
 pub fn reveal(p: &Path, is_dir: bool) -> std::io::Result<()> {
     use std::os::windows::process::CommandExt;
     let sr = std::env::var_os("SystemRoot").or_else(|| std::env::var_os("windir")).unwrap_or_else(|| r"C:\Windows".into());
     std::process::Command::new(PathBuf::from(sr).join("explorer.exe")).raw_arg(explorer_args(p, is_dir)).spawn().map(|_| ())
 }
 
+#[cfg(windows)]
 #[repr(C)]
 struct ShFileOp { hwnd: isize, func: u32, from: *const u16, to: *const u16, flags: u16, aborted: i32, mappings: *mut core::ffi::c_void, title: *const u16 }
+#[cfg(windows)]
 #[link(name = "shell32")]
 extern "system" { fn SHFileOperationW(op: *mut ShFileOp) -> i32; }
 
+/// Move to the trash: Linux `gio trash`, then `trash-put`; macOS Finder (osascript). A link is removed as a link. When no tool
+/// can do it the item is refused and left alone (never deleted for good).
+#[cfg(not(windows))]
+pub fn trash(p: &Path) -> Result<(), String> {
+    if is_link(p) { return std::fs::remove_file(p).map_err(|e| e.to_string()); }
+    let path = p.to_string_lossy().into_owned();
+    let tools: Vec<(&str, Vec<&str>)> = if cfg!(target_os = "macos") {
+        vec![("osascript", vec!["-e", "on run argv", "-e", "tell application \"Finder\" to delete (POSIX file (item 1 of argv) as alias)", "-e", "end run", &path])]
+    } else {
+        vec![("gio", vec!["trash", "--", &path]), ("trash-put", vec!["--", &path])]
+    };
+    let mut tried = false;
+    for (name, args) in tools {
+        let Some(exe) = crate::sys::find_exe(name) else { continue };
+        tried = true;
+        let ok = std::process::Command::new(exe).args(&args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
+            .status().map(|s| s.success()).unwrap_or(false);
+        if ok && std::fs::symlink_metadata(p).is_err() { return Ok(()); }
+    }
+    Err(if tried { "Could not move it to the trash; it was left in place".into() }
+        else if cfg!(target_os = "macos") { "Could not move it to the trash (osascript was not found); it was left in place".into() }
+        else { "No trash tool found (install `gio` from glib or `trash-cli`); it was left in place".into() })
+}
+
 /// Move to the Recycle Bin. A link is removed as a link (the target is never touched); anything the bin cannot hold is refused
 /// (FOF_WANTNUKEWARNING) instead of being deleted for good.
+#[cfg(windows)]
 pub fn trash(p: &Path) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;
     if is_link(p) {
@@ -151,6 +215,7 @@ mod tests {
         }
         assert!(name_error(&"x".repeat(255)).is_none());
     }
+    #[cfg(windows)]
     #[test]
     fn relative_and_root() {
         let r = Path::new(r"C:\proj");
@@ -163,6 +228,20 @@ mod tests {
         assert!(!in_root(r, Path::new(r"C:\proj\..\x")));
         assert!(!in_root(r, Path::new(r"C:\")));
     }
+    #[cfg(not(windows))]
+    #[test]
+    fn relative_and_root_unix() {
+        let r = Path::new("/proj");
+        assert_eq!(rel_path(r, Path::new("/proj/src/a b.rs")).as_deref(), Some("src/a b.rs"));
+        assert_eq!(rel_path(r, r).as_deref(), Some(""));
+        assert_eq!(rel_path(r, Path::new("/other/a")), None);
+        assert!(in_root(r, Path::new("/proj/src")));
+        assert!(in_root(r, r));
+        assert!(!in_root(r, Path::new("/proj2/a")));
+        assert!(!in_root(r, Path::new("/proj/../x")));
+        assert!(!in_root(r, Path::new("/")));
+    }
+    #[cfg(windows)]
     #[test]
     fn explorer_command_line() {
         assert_eq!(explorer_args(Path::new(r"C:\a b\tệp.txt"), false), "/select,\"C:\\a b\\tệp.txt\"");
@@ -182,6 +261,21 @@ mod tests {
         assert!(safe_target(&d, d.parent().unwrap(), true).is_err());
         let _ = std::fs::remove_dir_all(&d);
     }
+    #[cfg(not(windows))]
+    #[test]
+    fn trash_link_keeps_target() {
+        let d = std::env::temp_dir().join(format!("nib-trash-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("keep")).unwrap();
+        std::fs::write(d.join("keep").join("precious.txt"), "x").unwrap();
+        let link = d.join("lnk");
+        std::os::unix::fs::symlink(d.join("keep"), &link).unwrap();
+        assert!(is_link(&link) && !is_link(&d.join("keep")));
+        trash(&link).unwrap();
+        assert!(!is_link(&link) && d.join("keep").join("precious.txt").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+    #[cfg(windows)]
     #[test]
     fn trash_roundtrip_and_link() {
         let d = std::env::temp_dir().join(format!("nib-trash-{}", std::process::id()));

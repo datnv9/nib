@@ -179,7 +179,7 @@ impl LineInput {
     pub fn measured(&self) -> (f32, Vec<f32>) { (self.geo.left.get(), self.geo.xs.borrow().clone()) }
     /// `key` for a real keystroke: reads the clipboard for Ctrl+V and writes it for Ctrl+C / Ctrl+X.
     pub fn handle(&mut self, k: &Keystroke, cx: &mut App) -> Option<bool> {
-        let ctrl = k.modifiers.control && !k.modifiers.alt;
+        let ctrl = crate::cmd(&k.modifiers);
         let clip = if ctrl && k.key == "v" { cx.read_from_clipboard().and_then(|c| c.text()) } else { None };
         let r = self.key(&k.key, k.key_char.as_deref(), ctrl, k.modifiers.shift, clip);
         if let Some(t) = self.copied.take() { cx.write_to_clipboard(ClipboardItem::new_string(t)); }

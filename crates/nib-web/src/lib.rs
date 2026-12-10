@@ -12,11 +12,12 @@ mod edit;
 mod frames;
 pub mod gitbin;
 mod gitx;
+pub use gitx::NULL_FILE;
 mod http;
 pub mod merge3;
 mod sec;
 mod server;
-mod sys;
+pub mod sys;
 mod synhl;
 mod ui;
 

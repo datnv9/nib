@@ -547,7 +547,7 @@ fn run_timeout(program: &str, args: &[&str], timeout: Duration) -> Result<(i32, 
 
 /// `tailscale <args>` parsed as JSON (None on any error or a non-zero exit).
 pub(crate) fn tailscale_json(args: &[&str]) -> Option<Value> {
-    for c in ["tailscale", r"C:\Program Files\Tailscale\tailscale.exe"] {
+    for c in ["tailscale", r"C:\Program Files\Tailscale\tailscale.exe", "/usr/bin/tailscale", "/usr/local/bin/tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale"] {
         match run_timeout(c, args, Duration::from_secs(5)) {
             Ok((0, t)) => return serde_json::from_str(&t).ok(),
             Ok(_) => return None,
@@ -602,7 +602,7 @@ pub fn lan_ips() -> Vec<Ipv4Addr> {
             }
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(all(unix, not(target_os = "macos")))]
     if let Ok((_, t)) = run_timeout("hostname", &["-I"], Duration::from_secs(5)) {
         v.extend(t.split_whitespace().filter_map(|x| x.parse::<Ipv4Addr>().ok()));
     }

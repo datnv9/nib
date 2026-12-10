@@ -82,7 +82,7 @@ impl Nib {
         if !gone { v.extend([s("Open File", Open), s("Open to the Side", OpenSide)]); }
         v.push(s("", Sep));
         v.push(s(if gone { "Reveal Folder in Files" } else { "Reveal in Files" }, RevealInTree));
-        if !gone { v.push(s("Reveal in File Explorer", Reveal)); }
+        if !gone { v.push(s(&format!("Reveal in {}", fsys::FM_LABEL), Reveal)); }
         v.extend([s("", Sep), s("Copy Path", CopyPath), s("Copy Relative Path", CopyRel)]);
         match g.kind {
             Kind::Conflict => {}
@@ -101,7 +101,7 @@ impl Nib {
             TAct::RevealInTree => self.reveal_in_tree(full, cx),
             TAct::StageFile => self.file_op(&g.path, g.kind, cx),
             TAct::DiscardFile => self.dialog = Some(Dialog::Discard(g.path, g.kind)),
-            TAct::Reveal => if let Err(e) = fsys::reveal(&full, false) { self.tmsg("Reveal in File Explorer", format!("Could not start Explorer: {e}")); },
+            TAct::Reveal => if let Err(e) = fsys::reveal(&full, false) { self.tmsg(&format!("Reveal in {}", fsys::FM_LABEL), format!("Could not start {}: {e}", fsys::FILE_MANAGER)); },
             _ => { self.tree_act(a, Some((full, false)), cx); return; }
         }
         cx.notify();
@@ -139,14 +139,14 @@ impl Nib {
         let s = |l: &str, h: &str, a| (l.to_string(), h.to_string(), a);
         let sep = || s("", "", Sep);
         match t {
-            None => vec![s("New File", "", NewFile), s("New Folder", "", NewFolder), sep(), s("Refresh", "", Refresh), s("Reveal Root in File Explorer", "", Reveal)],
+            None => vec![s("New File", "", NewFile), s("New Folder", "", NewFolder), sep(), s("Refresh", "", Refresh), s(&format!("Reveal Root in {}", fsys::FM_LABEL), "", Reveal)],
             Some((p, false)) => {
-                let mut v = vec![s("Open", "", Open), s("Open to the Side", "", OpenSide), sep(), s("Reveal in File Explorer", "", Reveal), sep(), s("Select for Compare", "", SelCompare)];
+                let mut v = vec![s("Open", "", Open), s("Open to the Side", "", OpenSide), sep(), s(&format!("Reveal in {}", fsys::FM_LABEL), "", Reveal), sep(), s("Select for Compare", "", SelCompare)];
                 if let Some(c) = self.compare_sel.as_ref().filter(|c| *c != p) { v.push((format!("Compare with Selected"), name_of(c), CompareWith)); }
                 v.extend([sep(), s("Copy Path", "", CopyPath), s("Copy Relative Path", "", CopyRel), sep(), s("Rename", "F2", Rename), s("Delete", "Del", Delete)]);
                 v
             }
-            Some((_, true)) => vec![s("New File", "", NewFile), s("New Folder", "", NewFolder), sep(), s("Reveal in File Explorer", "", Reveal), s("Open in Integrated Terminal", "", Terminal),
+            Some((_, true)) => vec![s("New File", "", NewFile), s("New Folder", "", NewFolder), sep(), s(&format!("Reveal in {}", fsys::FM_LABEL), "", Reveal), s("Open in Integrated Terminal", "", Terminal),
                 s("Find in Folder...", "", FindIn), sep(), s("Copy Path", "", CopyPath), s("Copy Relative Path", "", CopyRel), sep(), s("Rename", "F2", Rename), s("Delete", "Del", Delete), sep(), s("Refresh", "", Refresh)],
         }
     }
@@ -172,7 +172,7 @@ impl Nib {
                         match (g.clone(), c.clone()) { (_, Some(c)) => this.gv_commit_act(act, c, cx), (Some(g), _) => this.change_act(act, g, cx), _ => this.tree_act(act, t.clone(), cx) }
                         cx.notify();
                     }))
-                    .tooltip(crate::tip(match act { TAct::Sep => "", TAct::Open => "Open this file in a tab", TAct::OpenSide => "Open this file in the pane on the other side", TAct::Reveal => "Show it in Windows File Explorer", TAct::Terminal => "Open the built-in terminal in this folder", TAct::SelCompare => "Remember this file, then pick another and choose Compare with Selected", TAct::CompareWith => "Open a side-by-side compare of the remembered file and this one", TAct::CopyPath => "Copy the full path to the clipboard", TAct::CopyRel => "Copy the path relative to the open folder", TAct::Rename => "Rename it in place", TAct::Delete => "Delete it; asks first and moves it to the Recycle Bin", TAct::NewFile => "Create a new file here", TAct::NewFolder => "Create a new folder here", TAct::FindIn => "Search for text in this folder only", TAct::Refresh => "Re-read the file tree from disk", TAct::OpenChanges => "Open this file's diff", TAct::RevealInTree => "Switch to Files and select this file in the tree", TAct::StageFile => "Stage this file, or unstage it if it is already staged", TAct::DiscardFile => "Discard the changes in this file; asks first, cannot be undone", TAct::GShow => "List the files this commit changed", TAct::GCmpHead => "Show what differs between this commit and the current branch", TAct::GCmpWork => "Show what differs between this commit and the files on disk now, including uncommitted changes", TAct::GCmpPick => "Remember this commit, then right-click another and choose Compare with Selected", TAct::GCmpWithPick => "Compare the remembered commit (left) with this one (right)", TAct::GCopyHash => "Copy the full commit hash to the clipboard" })).child(div().child(label)).child(div().text_xs().text_color(p.fg_dim).truncate().max_w(px(110.)).child(hint))
+                    .tooltip(crate::tip(match act { TAct::Sep => "", TAct::Open => "Open this file in a tab", TAct::OpenSide => "Open this file in the pane on the other side", TAct::Reveal => fsys::REVEAL_TIP, TAct::Terminal => "Open the built-in terminal in this folder", TAct::SelCompare => "Remember this file, then pick another and choose Compare with Selected", TAct::CompareWith => "Open a side-by-side compare of the remembered file and this one", TAct::CopyPath => "Copy the full path to the clipboard", TAct::CopyRel => "Copy the path relative to the open folder", TAct::Rename => "Rename it in place", TAct::Delete => fsys::DELETE_TIP, TAct::NewFile => "Create a new file here", TAct::NewFolder => "Create a new folder here", TAct::FindIn => "Search for text in this folder only", TAct::Refresh => "Re-read the file tree from disk", TAct::OpenChanges => "Open this file's diff", TAct::RevealInTree => "Switch to Files and select this file in the tree", TAct::StageFile => "Stage this file, or unstage it if it is already staged", TAct::DiscardFile => "Discard the changes in this file; asks first, cannot be undone", TAct::GShow => "List the files this commit changed", TAct::GCmpHead => "Show what differs between this commit and the current branch", TAct::GCmpWork => "Show what differs between this commit and the files on disk now, including uncommitted changes", TAct::GCmpPick => "Remember this commit, then right-click another and choose Compare with Selected", TAct::GCmpWithPick => "Compare the remembered commit (left) with this one (right)", TAct::GCopyHash => "Copy the full commit hash to the clipboard" })).child(div().child(label)).child(div().text_xs().text_color(p.fg_dim).truncate().max_w(px(110.)).child(hint))
                     .into_any_element()
             }))
     }
@@ -185,8 +185,8 @@ impl Nib {
             TAct::Open => self.open_file(path, cx),
             TAct::OpenSide => self.open_side(path, cx),
             TAct::Reveal => match self.guard(&path, true) {
-                Ok(p) => if let Err(e) = fsys::reveal(&p, is_dir) { self.tmsg("Reveal in File Explorer", format!("Could not start Explorer: {e}")); },
-                Err(e) => self.tmsg("Reveal in File Explorer", e),
+                Ok(p) => if let Err(e) = fsys::reveal(&p, is_dir) { self.tmsg(&format!("Reveal in {}", fsys::FM_LABEL), format!("Could not start {}: {e}", fsys::FILE_MANAGER)); },
+                Err(e) => self.tmsg(&format!("Reveal in {}", fsys::FM_LABEL), e),
             },
             TAct::Terminal => match self.guard(&path, true) {
                 Ok(p) => self.term_open_in(if is_dir { p } else { p.parent().map(|x| x.to_path_buf()).unwrap_or(p) }, cx),
@@ -196,7 +196,7 @@ impl Nib {
             TAct::CompareWith => if let Some(a) = self.compare_sel.clone() { self.compare_files(a, path, cx); },
             TAct::CopyPath => cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string())),
             TAct::CopyRel => {
-                let rel = fsys::rel_path(&root, &path).filter(|r| !r.is_empty()).map(|r| r.replace('/', "\\")).unwrap_or_else(|| ".".into());
+                let rel = fsys::rel_path(&root, &path).filter(|r| !r.is_empty()).map(|r| if cfg!(windows) { r.replace('/', "\\") } else { r }).unwrap_or_else(|| ".".into());
                 cx.write_to_clipboard(ClipboardItem::new_string(rel));
             }
             TAct::Rename => self.start_rename(path, cx),
@@ -356,7 +356,7 @@ impl Nib {
         if self.selected.as_ref().is_some_and(|s| s.starts_with(&path)) { self.selected = None; }
         if self.compare_sel.as_ref().is_some_and(|s| s.starts_with(&path)) { self.compare_sel = None; }
         self.tedit_cancel();
-        self.dialog = Some(Dialog::Busy("Recycle Bin".into(), format!("Moving {} to the Recycle Bin...", name_of(&path))));
+        self.dialog = Some(Dialog::Busy(fsys::TRASH.into(), format!("Moving {} to the {}...", name_of(&path), fsys::TRASH)));
         cx.spawn(async move |this, cx| {
             // a just-closed mapped file may stay busy for a moment (indexing thread): retry briefly
             let r = cx.background_spawn(async move {
