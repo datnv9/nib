@@ -149,7 +149,7 @@ fn caps_expire_html_caps_slide_and_are_memory_only() {
     let (d, _) = site("fm2");
     let mut cfg = nib_web::Config::new(vec![d.clone()], TOKEN.to_string());
     cfg.ttl = Some(Duration::from_secs(120));
-    cfg.cap_ttl = Duration::from_secs(2);
+    cfg.cap_ttl = Duration::from_secs(4); // generous: slow CI runners (macOS) take ~0.2 s a request
     let s = nib_web::start(cfg).unwrap();
     let a = s.addr;
     let cookie = cookie_of(a);
@@ -157,18 +157,18 @@ fn caps_expire_html_caps_slide_and_are_memory_only() {
     let h = html_cap(a, &cookie, "sub/page.html", false);
     let nav = html_cap(a, &cookie, "sub/page.html", false);
     assert_eq!(get(a, &format!("/frame/{m}/mermaid"), &[]).status, 200);
-    std::thread::sleep(Duration::from_millis(1300));
+    std::thread::sleep(Duration::from_millis(2600));
     assert_eq!(get(a, &format!("/htmlframe/{h}/page.html"), &[("Sec-Fetch-Dest", "image")]).status, 200);
     // navigations (document/iframe) and header-less requests never renew a capability
     assert_eq!(get(a, &format!("/htmlframe/{nav}/page.html"), &[("Sec-Fetch-Dest", "iframe")]).status, 200);
     assert_eq!(get(a, &format!("/htmlframe/{nav}/page.html"), &[("Sec-Fetch-Dest", "document")]).status, 200);
     assert_eq!(get(a, &format!("/htmlframe/{nav}/page.html"), &[]).status, 200);
-    std::thread::sleep(Duration::from_millis(1300));
-    // mermaid: fixed 2 s lifetime -> gone; html: renewed by the request above -> alive
+    std::thread::sleep(Duration::from_millis(2600));
+    // mermaid: fixed 4 s lifetime -> gone; html: renewed by the request above -> alive
     assert_eq!(get(a, &format!("/frame/{m}/mermaid"), &[]).status, 404, "expired");
     assert_eq!(get(a, &format!("/htmlframe/{h}/page.html"), &[]).status, 200, "sliding");
     assert_eq!(get(a, &format!("/htmlframe/{nav}/page.html"), &[]).status, 404, "navigation does not slide");
-    std::thread::sleep(Duration::from_millis(2400));
+    std::thread::sleep(Duration::from_millis(4800));
     assert_eq!(get(a, &format!("/htmlframe/{h}/page.html"), &[]).status, 404, "expired when unused");
     s.stop();
     s.wait();
