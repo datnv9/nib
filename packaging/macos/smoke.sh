@@ -74,10 +74,10 @@ for th in dark light; do
   rm -f "$W/tready-$th.txt"
   # dark = the runner's own $SHELL (bash), light = SHELL=/bin/zsh (what a normal Mac user has)
   zs=$SHELL; [ "$th" = light ] && zs=/bin/zsh
-  SHELL=$zs launch_direct "$OUT/a-term-$th.log" "$P" "--script=term;tsend:echo SHELL_IS=\$SHELL\n;wait:1500;tsend:echo PATH_IS=\$PATH\n;wait:2500;tdump:$W/tdump-$th.txt;dump:$W/tready-$th.txt;wait:40000"
+  SHELL=$zs launch_direct "$OUT/a-term-$th.log" "$P" "--script=term;tsend:echo SHELL_IS=\$SHELL\n;wait:1500;tdump:$W/tdumpS-$th.txt;tsend:echo PATH_IS=\$PATH\n;wait:2500;tdump:$W/tdump-$th.txt;dump:$W/tready-$th.txt;wait:40000"
   if waitfile "$W/tready-$th.txt" 40; then sleep 1; shot "a-term-$th"; fi
-  cp "$W/tdump-$th.txt" "$OUT/a-tdump-$th.txt" 2>/dev/null
-  if grep -q '^SHELL_IS=/' "$W/tdump-$th.txt" 2>/dev/null; then say "PASS a.terminal ($th): $(grep '^SHELL_IS=' "$W/tdump-$th.txt" | tail -1) ; $(grep '^PATH_IS=' "$W/tdump-$th.txt" | tail -1 | cut -c1-120)"; else say "FAIL a.terminal ($th): no SHELL_IS output line in tdump"; fi
+  cp "$W/tdump-$th.txt" "$OUT/a-tdump-$th.txt" 2>/dev/null; cp "$W/tdumpS-$th.txt" "$OUT/a-tdumpS-$th.txt" 2>/dev/null
+  if grep -q '^SHELL_IS=/' "$W/tdumpS-$th.txt" 2>/dev/null; then say "PASS a.terminal ($th): $(grep '^SHELL_IS=' "$W/tdumpS-$th.txt" | tail -1) ; PATH lines: $(grep -c 'PATH_IS=' "$W/tdump-$th.txt"), homebrew in PATH: $(grep -c 'homebrew' "$W/tdump-$th.txt")"; else say "FAIL a.terminal ($th): no SHELL_IS output line in tdump"; fi
   kill -9 $LPID 2>/dev/null; killnib
 done
 
